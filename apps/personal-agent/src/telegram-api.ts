@@ -56,15 +56,25 @@ const telegramIdentity = z
   .int()
   .positive()
   .max(2 ** 52 - 1);
+const voiceNote = z.object({
+  file_id: z.string().min(1).max(512),
+  duration: z.number().int().nonnegative(),
+  file_size: z.number().int().positive().optional(),
+});
+export type VoiceNote = z.infer<typeof voiceNote>;
+
 export const telegramUpdate = z.object({
   update_id: z.number().int().nonnegative(),
-  message: z.object({
-    message_id: z.number().int().positive().optional(),
-    date: z.number().int().nonnegative(),
-    chat: z.object({ id: telegramIdentity, type: z.literal("private") }),
-    from: z.object({ id: telegramIdentity, is_bot: z.literal(false) }),
-    text: z.string().trim().min(1).max(8_000),
-  }),
+  message: z
+    .object({
+      message_id: z.number().int().positive().optional(),
+      date: z.number().int().nonnegative(),
+      chat: z.object({ id: telegramIdentity, type: z.literal("private") }),
+      from: z.object({ id: telegramIdentity, is_bot: z.literal(false) }),
+      text: z.string().trim().min(1).max(8_000).optional(),
+      voice: voiceNote.optional(),
+    })
+    .refine(({ text, voice }) => Boolean(text) !== Boolean(voice)),
 });
 export type TelegramUpdate = z.infer<typeof telegramUpdate>;
 
@@ -105,6 +115,7 @@ export async function telegramToken(env: Cloudflare.Env) {
 export async function telegramCall(
   env: Cloudflare.Env,
   method:
+    | "getFile"
     | "getMe"
     | "getWebhookInfo"
     | "setWebhook"

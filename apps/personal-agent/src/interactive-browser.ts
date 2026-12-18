@@ -2,7 +2,11 @@ import type { CloudflareContext } from "@flue/runtime/cloudflare";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { browserTicketSeconds } from "./browser-handoff.ts";
-import { runBrowserStep, supportsBrowserScript } from "./browser-navigation.ts";
+import {
+  navigationHosts,
+  runBrowserStep,
+  supportsBrowserScript,
+} from "./browser-navigation.ts";
 import { publicUrl } from "./browser.ts";
 import { publicTelegram } from "./telegram-api.ts";
 
@@ -146,7 +150,7 @@ export class InteractiveBrowser {
   ) {
     return this.#exclusive(async () => {
       if (!supportsBrowserScript(env.BROWSER)) {
-        return { status: "unavailable" };
+        return { status: "unavailable", reason: "script_unsupported" };
       }
       const target = publicUrl.safeParse(url);
       if (!target.success) {
@@ -186,7 +190,7 @@ export class InteractiveBrowser {
       }
       const hosts = [
         ...new Set([
-          target.data.hostname,
+          ...navigationHosts(target.data.hostname),
           ...extraHosts.flatMap((host) => {
             const checked = publicUrl.safeParse(`https://${host}`);
             return checked.success && checked.data.hostname === host
@@ -213,14 +217,17 @@ export class InteractiveBrowser {
           allowedDomains: hosts,
           allowedDomainSets: ["common-cdns"],
         },
-      });
+      }).catch(() => undefined);
+      if (!session) {
+        return { status: "unavailable", reason: "session_acquire" };
+      }
       const state: Session = { id: session.sessionId, hosts, handoffUntil: 0 };
       this.#put(sessionKey, state);
       try {
         await scheduleExpiry(state.id, new Date(Date.now() + 15 * minutes));
       } catch {
         await this.#close(state);
-        return { status: "unavailable" };
+        return { status: "unavailable", reason: "expiry_schedule" };
       }
       return this.#step(state, { kind: "open", url: target.data.href });
     });

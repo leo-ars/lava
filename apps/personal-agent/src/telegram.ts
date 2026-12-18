@@ -33,6 +33,7 @@ import {
   telegramWebhookPath,
   type TelegramUpdate,
 } from "./telegram-api.ts";
+import { transcribeVoice } from "./voice.ts";
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
@@ -40,7 +41,7 @@ const pendingLimit = 30;
 const publicDailyMessages = 40;
 const jobPrefix = "job:";
 const telegramHelp = [
-  "🔥 Hi, I’m Lava.",
+  "🔥 Hi, I’m Lava. Send text or a voice note up to 2 minutes. Type commands and confirmations.",
   [
     "Try sending me one of these:",
     "• Find the official site for the Louvre and check when it opens.",
@@ -79,6 +80,12 @@ type Pairing = {
   bot?: string;
 };
 type Payload =
+  | {
+      kind: "voice";
+      voice: NonNullable<TelegramUpdate["message"]["voice"]>;
+      idempotencyKey: string;
+      receivedAt: number;
+    }
   | { kind: "input"; text: string; idempotencyKey: string; receivedAt?: number }
   | { kind: "reply"; submissionId: string; task?: boolean }
   | { kind: "message"; text: string; part: number; browserControlUrl?: string }
@@ -222,7 +229,7 @@ export class PanamaTelegram extends DurableObject {
       return true;
     }
     const code =
-      !publicTelegram && telegramPairingStart.exec(message.text)?.[1];
+      !publicTelegram && telegramPairingStart.exec(message.text ?? "")?.[1];
     const hash = code && createHash("sha256").update(code).digest("hex");
     const pairing = this.ctx.storage.kv.get<Pairing>("pairing");
     let link = this.#link();
@@ -272,7 +279,9 @@ export class PanamaTelegram extends DurableObject {
       if (kv.get(receipt)) {
         return;
       }
-      const privacyCommand = /^\/(?:export|erase)(?: |$)/u.test(message.text);
+      const privacyCommand = /^\/(?:export|erase)(?: |$)/u.test(
+        message.text ?? "",
+      );
       if (conversationId && !this.#reservePublicMessage(privacyCommand, now)) {
         return;
       }
@@ -290,8 +299,9 @@ export class PanamaTelegram extends DurableObject {
         this.#linkOwner(pairing, update, now);
       } else if (link) {
         this.#putJob(`update:${bot}:${id}`, link, {
-          kind: "input",
-          text: message.text,
+          ...(message.voice
+            ? { kind: "voice" as const, voice: message.voice }
+            : { kind: "input" as const, text: message.text ?? "" }),
           idempotencyKey: crypto.randomUUID(),
           receivedAt: now,
         });
@@ -492,6 +502,28 @@ export class PanamaTelegram extends DurableObject {
     }
     if (payload.kind === "reply") {
       return this.#readReply(payload, link, signal);
+    }
+    if (payload.kind === "voice") {
+      // Persist the transcript as the next job so retries never re-run Whisper.
+      return transcribeVoice(
+        this.env,
+        payload.voice,
+        signal,
+        publicTelegram,
+      ).then((result): NextJob => {
+        if ("error" in result) {
+          return messageJob(result.error);
+        }
+        return {
+          due: Date.now(),
+          payload: {
+            kind: "input",
+            text: result.text,
+            receivedAt: payload.receivedAt,
+            idempotencyKey: payload.idempotencyKey,
+          },
+        };
+      });
     }
     return this.#runCommand(key, payload, link, signal);
   }

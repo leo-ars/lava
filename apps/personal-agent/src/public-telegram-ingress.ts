@@ -20,7 +20,10 @@ export class PublicTelegramIngress extends WorkerEntrypoint {
   }
 
   async accept(update: TelegramUpdate) {
-    if (!publicTelegram || telegramPairingStart.test(update.message.text)) {
+    if (
+      !publicTelegram ||
+      telegramPairingStart.test(update.message.text ?? "")
+    ) {
       return;
     }
     const conversationId = telegramConversationId(update.message.from.id);

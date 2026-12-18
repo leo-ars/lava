@@ -56,6 +56,14 @@ export function supportsBrowserScript(
   return typeof script === "function";
 }
 
+// Browser Run freezes its allowlist at acquisition. A bare domain may
+// redirect to its www child before Playwright can inspect the document.
+export function navigationHosts(host: string) {
+  return host.split(".").length === 2 && host.length <= 249
+    ? [host, `www.${host}`]
+    : [host];
+}
+
 const browserProgram = String.raw`
   const selector = 'a[href],button,input,textarea,select,[role="button"],[role="tab"],[contenteditable="true"]';
   const snapshot = () => page.evaluate(async (selector) => {
@@ -156,27 +164,36 @@ export async function runBrowserStep(
   step: BrowserStep,
 ) {
   if (!supportsBrowserScript(binding)) {
-    return { status: "unavailable" as const };
+    return { status: "unavailable" as const, reason: "script_unsupported" };
   }
   const code = `async ({page}) => {
     const step = ${JSON.stringify(step)};
     const hosts = ${JSON.stringify(session.hosts)};
     ${browserProgram}
   }`;
-  const result = await binding.script(code, {
-    library: "playwright",
-    timeout: 12_000,
-    sessionId: session.id,
-  });
+  const result = await binding
+    .script(code, {
+      library: "playwright",
+      timeout: 12_000,
+      sessionId: session.id,
+    })
+    .catch(() => undefined);
+  if (!result) {
+    return { status: "unavailable" as const, reason: "script_request" };
+  }
   if (!result.ok) {
     await result.body?.cancel();
     return {
       status:
-        result.status === 410 ? ("expired" as const) : ("unavailable" as const),
+        result.status === 404 || result.status === 410
+          ? ("expired" as const)
+          : ("unavailable" as const),
+      httpStatus: result.status,
+      reason: "script_http",
     };
   }
-  const parsed = response.safeParse(await result.json());
+  const parsed = response.safeParse(await result.json().catch(() => null));
   return parsed.success
     ? parsed.data.result
-    : { status: "unavailable" as const };
+    : { status: "unavailable" as const, reason: "script_response" };
 }

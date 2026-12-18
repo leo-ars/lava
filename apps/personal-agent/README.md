@@ -4,6 +4,8 @@ Lava is a Telegram assistant. Open [@lava_telegram_bot](https://t.me/lava_telegr
 
 ## Chat commands
 
+Send a Telegram voice note (Ogg/Opus, up to 2 minutes and 4 MiB) for a text reply. Lava transcribes it with Workers AI Whisper and keeps the transcript in chat history. Lava does not save the audio. Telegram retains the original. Type slash commands and confirmations. Each guest transcription uses one shared model call.
+
 - Say `Remember flights: I prefer direct flights.` Use the same label to update a note. Use `/memory` to list notes and `Forget flights` to remove one.
 - Ask for a to-do or reminder in plain language. Use `/alarms` to list reminders and `/cancel` with the alarm ID to cancel one. Scheduled AI work is available to the linked owner.
 - Ask Lava to search, read a page, navigate a website, or prepare a form. Review the destination, values, and terms before sending the exact approval command. If the result is uncertain, check the site before retrying.
