@@ -1,0 +1,99 @@
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { flue, flueWorkerConfig } from "@flue/vite";
+import { defineConfig } from "vite";
+
+export default defineConfig(({ command, mode }) => {
+  const agent = flue();
+  const configureWorker = flueWorkerConfig();
+  const publicBot = mode === "public-telegram";
+  const browserOrigin = process.env["LAVAL_BROWSER_CONTROL_ORIGIN"];
+  const webhookOrigin = process.env["LAVAL_TELEGRAM_WEBHOOK_ORIGIN"];
+  const storeId = process.env["LAVAL_TELEGRAM_STORE_ID"];
+  if (
+    browserOrigin &&
+    (!browserOrigin.startsWith("https://") ||
+      URL.parse(browserOrigin)?.origin !== browserOrigin)
+  ) {
+    throw new Error("LAVAL_BROWSER_CONTROL_ORIGIN must be an HTTPS origin.");
+  }
+
+  return {
+    appType: "custom",
+    build: { outDir: publicBot ? ".cloudflare/public-build" : "dist" },
+    envDir: process.env["SKIP_ENV_FILES"] ? false : import.meta.dirname,
+    plugins: [
+      agent,
+      cloudflare({
+        configPath: publicBot ? "wrangler.public.jsonc" : "wrangler.jsonc",
+        viteEnvironment: { name: "personal_agent" },
+        inspectorPort: false,
+        persistState: mode !== "test",
+        config(config) {
+          if (publicBot) {
+            config.main = "";
+          }
+          configureWorker(config);
+          config.vars = {
+            ...config.vars,
+            ...(browserOrigin && { BROWSER_CONTROL_ORIGIN: browserOrigin }),
+          };
+          if (storeId) {
+            for (const secret of config.secrets_store_secrets) {
+              secret.store_id = storeId;
+            }
+          }
+          if (!publicBot && webhookOrigin) {
+            const webhook = new URL(webhookOrigin);
+            if (
+              webhook.protocol !== "https:" ||
+              webhook.origin !== webhookOrigin
+            ) {
+              throw new Error(
+                "LAVAL_TELEGRAM_WEBHOOK_ORIGIN must be an HTTPS origin.",
+              );
+            }
+            config.vars["TELEGRAM_WEBHOOK_ORIGIN"] = webhook.origin;
+            config.routes = [
+              { pattern: webhook.hostname, custom_domain: true },
+            ];
+          }
+          if (
+            command === "serve" &&
+            (mode === "development" || mode === "test")
+          ) {
+            config.vars = {
+              ...config.vars,
+              LOCAL_DEMO: "on",
+              TELEGRAM_WEBHOOK_ORIGIN: "",
+            };
+            config.ai = undefined;
+            config.services = [];
+            config.secrets_store_secrets = [];
+            delete config.secrets;
+          }
+        },
+      }),
+    ],
+    environments: {
+      personal_agent: {
+        optimizeDeps: {
+          noDiscovery: true,
+          include: [
+            "@flue/runtime",
+            "@flue/runtime/cloudflare",
+            "@flue/runtime/cloudflare/internal",
+            "@flue/runtime/cloudflare/workers-ai",
+            "@flue/runtime/internal",
+            "@flue/runtime/routing",
+            "@flue/sdk",
+            "hono",
+            "hono/body-limit",
+            "jose",
+            "zod",
+          ],
+        },
+      },
+    },
+    server: { host: "127.0.0.1", port: 5175, strictPort: true },
+  };
+});

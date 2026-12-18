@@ -1,0 +1,56 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "personal-agent",
+  "compatibility_date": "2026-10-19",
+  // Flue passes its turn's AbortSignal to the Workers AI binding over RPC.
+  "compatibility_flags": ["nodejs_compat", "enable_abortsignal_rpc"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false,
+    "issues": { "enabled": false },
+    "redact_query_string": true,
+  },
+  "upload_source_maps": true,
+  "keep_vars": true,
+  "ai": { "binding": "AI" },
+  "browser": { "binding": "BROWSER" },
+  "vars": {
+    "LOCAL_DEMO": "off",
+    "BROWSER_CONTROL_ORIGIN": "",
+    "TELEGRAM_WEBHOOK_ORIGIN": "",
+    "TELEGRAM_BOT_USERNAME": "lava_telegram_bot",
+  },
+  "services": [
+    {
+      "binding": "PUBLIC_TELEGRAM",
+      "service": "panama-public",
+      "entrypoint": "PublicTelegramIngress",
+    },
+  ],
+  "secrets": {
+    "required": [
+      "ACCESS_TEAM_DOMAIN",
+      "ACCESS_AUDIENCE",
+      "OWNER_EMAIL",
+      "TELEGRAM_WEBHOOK_SECRET",
+    ],
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "TELEGRAM_BOT_TOKEN",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "lava_telegram_bot",
+    },
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "FLUE_ASSISTANT_AGENT", "class_name": "FlueAssistantAgent" },
+      { "name": "PANAMA_TELEGRAM", "class_name": "PanamaTelegram" },
+    ],
+  },
+  "exports": {
+    "FlueAssistantAgent": { "type": "durable-object", "storage": "sqlite" },
+    "PanamaTelegram": { "type": "durable-object", "storage": "sqlite" },
+  },
+}

@@ -1,0 +1,83 @@
+# Path / branch labels for actions/labeler (v5+ schema).
+# Docs: https://github.com/actions/labeler
+
+# Skip file-based labeling on huge PRs; branch labels still apply.
+max-files-changed: 200
+# All-or-nothing: exceeding this applies NO changed-files labels for the run, so a
+# cap below the taxonomy size (13 path labels) silently unlabels the cross-cutting
+# PRs that most need labels. `max-files-changed` above is the real spam guard.
+changed-files-labels-limit: 20
+
+front-app:
+  - changed-files:
+      - any-glob-to-any-file: apps/front-app/**
+
+worker-api:
+  - changed-files:
+      - any-glob-to-any-file: apps/worker-api/**
+
+dtos-common:
+  - changed-files:
+      - any-glob-to-any-file: packages/dtos-common/**
+
+enums-common:
+  - changed-files:
+      - any-glob-to-any-file: packages/enums-common/**
+
+hono-middleware:
+  - changed-files:
+      - any-glob-to-any-file: packages/hono-middleware/**
+
+typescript-config:
+  - changed-files:
+      - any-glob-to-any-file: packages/typescript-config/**
+
+vitest-config:
+  - changed-files:
+      - any-glob-to-any-file: packages/vitest-config/**
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/AGENTS.md"
+          - "**/CLAUDE.md"
+          - README.md
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: .github/**
+
+release:
+  - changed-files:
+      - any-glob-to-any-file: .changeset/**
+
+hooks:
+  - changed-files:
+      - any-glob-to-any-file: hooks/**
+
+agent:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .agents/**
+          - .claude/**
+          - .codex/**
+          - .cursor/**
+          - skills-lock.json
+
+root:
+  - changed-files:
+      - any-glob-to-any-file:
+          - package.json
+          - pnpm-lock.yaml
+          - pnpm-workspace.yaml
+          - turbo.json
+          - .oxlintrc.json
+          - .oxfmtrc.json
+          - .nvmrc
+          - .gitignore
+
+dependencies:
+  - head-branch: "^dependabot/"
+
+cursor:
+  - head-branch: "^cursor/"

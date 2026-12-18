@@ -1,0 +1,44 @@
+{
+  "$schema": "./node_modules/knip/schema-jsonc.json",
+  "includeEntryExports": true,
+  "treatConfigHintsAsErrors": true,
+  "workspaces": {
+    "apps/front-*": {
+      "entry": ["cloudflare.config.ts"],
+      "includeEntryExports": false,
+      "ignoreDependencies": [
+        "@tanstack/react-devtools!",
+        "@tanstack/react-query-devtools!",
+        "@tanstack/react-router-devtools!",
+        "@vitejs/devtools-oxc!",
+        "@vitejs/devtools-vite!",
+        "@vitejs/devtools-vitest!",
+        "tailwindcss!",
+      ],
+      "project": [
+        "**/*.{css,js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
+        "!tests/helpers/**!",
+        "!vitest.setup.ts!",
+      ],
+    },
+    "apps/!(front-*)": {
+      "entry": ["cloudflare.config.ts"],
+      "includeEntryExports": false,
+      "ignoreDependencies": ["cloudflare"],
+    },
+    ".": {
+      "entry": [".github/actions/**/*.mjs!"],
+      "project": [
+        "**/*.{css,js,cjs,mjs,jsx,ts,cts,mts,tsx}!",
+        "!.agents/**",
+        "!.agents/**!",
+      ],
+      "ignoreBinaries": ["changeset!"],
+      "ignoreDependencies": ["@vitest/ui", "skills", "wrangler"],
+    },
+    "packages/vitest-config": {
+      "ignoreFiles": ["src/package-root.d.ts"],
+    },
+  },
+  "ignoreWorkspaces": ["packages/vitest-config!"],
+}

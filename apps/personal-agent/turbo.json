@@ -1,0 +1,21 @@
+{
+  "$schema": "../../node_modules/turbo/schema.json",
+  "extends": ["//"],
+  "tags": ["app"],
+  "tasks": {
+    "types": {
+      "inputs": ["wrangler.jsonc", "wrangler.public.jsonc"]
+    },
+    "build": {
+      "env": [
+        "LAVAL_BROWSER_CONTROL_ORIGIN",
+        "LAVAL_TELEGRAM_WEBHOOK_ORIGIN",
+        "LAVAL_TELEGRAM_STORE_ID"
+      ],
+      "outputs": ["dist/**"]
+    },
+    "deploy:check": {
+      "inputs": ["wrangler.jsonc", "vite.config.ts", "flue.config.ts"]
+    }
+  }
+}

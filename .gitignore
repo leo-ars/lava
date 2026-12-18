@@ -1,0 +1,91 @@
+# Environment, vars, and secret files
+.env
+.env.*
+.envrc
+!.env.example
+!.env.production.example
+.dev.vars*
+.prod.vars*
+.staging.vars*
+secrets.json
+credentials.json
+
+# Private keys and certificates - closes the human-commit path the agent guard already blocks
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+id_ecdsa
+
+# Agent-local files
+CLAUDE.local.md
+.claude/settings.local.json
+.cursor/settings.local.json
+.claude/worktrees/
+hooks/logs/
+
+# Dependencies (pnpm only; pnpm-lock.yaml is committed)
+node_modules/
+.pnpm-store/
+package-lock.json
+yarn.lock
+bun.lockb
+*.tgz
+
+# Build output and caches
+dist/
+build/
+.turbo
+.wrangler/
+.cloudflare/
+.vite/
+.vite-hooks/_/
+.tanstack/
+.tailwindcss/
+.cache/
+**/node_modules/.tmp/
+*.tsbuildinfo
+*.map
+*.cpuprofile
+wrangler.*.bak
+
+# Generated DB migrations (Drizzle), if added later
+**/drizzle/migrations/**
+
+# Test artifacts
+coverage/
+*.lcov
+test-results/
+playwright-report/
+**/playwright/.cache/
+.playwright-cli/
+.vitest/
+.experimental-vitest-cache/
+
+# Logs, runtime data, and temp files
+*.log
+pnpm-debug.log*
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+*.pid
+*.pid.lock
+*.seed
+.node_repl_history
+*.tmp
+*.temp
+
+# OS and editor files
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+.directory
+*.swp
+*.swo
+*~
+.idea/
+.vim/
+*.sublime-*
+.vscode-test

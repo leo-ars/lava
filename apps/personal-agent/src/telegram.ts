@@ -1,0 +1,823 @@
+import { readSubmissionReply } from "@flue/sdk";
+import { DurableObject } from "cloudflare:workers";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import {
+  conversationClient,
+  type ConversationObject,
+} from "./agents/assistant.ts";
+import {
+  isBrowserConfirmation,
+  isResearchCommand,
+} from "./agents/chat-command.ts";
+import { alarmInput, alarmMessages, parseAlarmTime } from "./alarms.ts";
+import { browserHandoffLink, browserTicketSeconds } from "./browser-handoff.ts";
+import {
+  currentAlarms,
+  exportConversation,
+  readHistory,
+} from "./conversation-storage.ts";
+import { chatDelivery } from "./conversation.ts";
+import { utcDay } from "./public-model-budget.ts";
+import {
+  publicTelegram,
+  TelegramApiError,
+  telegramCall,
+  telegramConversationId,
+  telegramEnabled,
+  telegramPairingStart,
+  telegramTextChunks,
+  telegramWebhookPath,
+  type TelegramUpdate,
+} from "./telegram-api.ts";
+
+const minute = 60_000;
+const day = 24 * 60 * minute;
+const pendingLimit = 30;
+const publicDailyMessages = 40;
+const jobPrefix = "job:";
+const telegramHelp = publicTelegram
+  ? "Welcome to Laval. Ask me to browse a site, prepare a form, search the web, or manage to-dos. Use /browser to control your browser, or /memory, /alarms, /export, or /erase. Telegram bot chats are not end-to-end encrypted."
+  : "Welcome to Laval. Ask me to browse a site, prepare a reservation or contact request, set a reminder, or show your to-dos. Use /browser to control the private browser, or /memory, /alarms, /search, /read, /export, or /erase.";
+const botProfile = z.object({ username: z.string().regex(/^\w{5,32}$/u) });
+const webhookInfo = z.object({
+  url: z.string(),
+  pending_update_count: z.number(),
+});
+type Link = {
+  conversationId: string;
+  chatId: number;
+  version: string;
+  linkedAt: number;
+  pairingMessageId?: number;
+  pairingBot?: string;
+};
+type Pairing = {
+  conversationId: string;
+  hash: string;
+  expires: number;
+  bot?: string;
+};
+type Payload =
+  | { kind: "input"; text: string; idempotencyKey: string; receivedAt?: number }
+  | { kind: "reply"; submissionId: string; task?: boolean }
+  | { kind: "message"; text: string; part: number; browserControlUrl?: string }
+  | { kind: "export" };
+type Job = {
+  version: string;
+  due: number;
+  expires: number;
+  sending?: boolean;
+  payload: Payload;
+};
+type NextJob = Pick<Job, "due" | "payload"> & Partial<Pick<Job, "expires">>;
+
+function messageJob(text: string, browserControlUrl?: string): NextJob {
+  return {
+    due: Date.now(),
+    payload: {
+      kind: "message",
+      text,
+      part: 0,
+      ...(browserControlUrl ? { browserControlUrl } : {}),
+    },
+  };
+}
+
+export class PanamaTelegram extends DurableObject {
+  #running: Promise<void> | undefined;
+  #resetting = false;
+  #delivery: AbortController | undefined;
+
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS telegram_updates (id INTEGER PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
+  }
+
+  #link() {
+    return this.ctx.storage.kv.get<Link>("link");
+  }
+
+  #acceptsLink(link: Link | undefined) {
+    const current = this.#link();
+    return (
+      !this.#resetting &&
+      current?.version === link?.version &&
+      current?.linkedAt === link?.linkedAt
+    );
+  }
+
+  status(conversationId: string) {
+    return {
+      enabled: telegramEnabled(this.env),
+      connected: this.#link()?.conversationId === conversationId,
+      deliveryFailed:
+        this.ctx.storage.kv.get<string>("delivery-failed") === conversationId,
+    };
+  }
+
+  async prepareLink(conversationId: string, origin: string) {
+    const profile = botProfile.parse(await telegramCall(this.env, "getMe"));
+    const current = webhookInfo.parse(
+      await telegramCall(this.env, "getWebhookInfo"),
+    );
+    const webhook = `${origin}${telegramWebhookPath}`;
+    if (
+      profile.username.toLowerCase() !== this.env.TELEGRAM_BOT_USERNAME ||
+      (current.url && current.url !== webhook)
+    ) {
+      return { conflict: true } as const;
+    }
+    if (!current.url && current.pending_update_count !== 0) {
+      return { conflict: true } as const;
+    }
+    await telegramCall(this.env, "setWebhook", {
+      url: webhook,
+      secret_token: this.env.TELEGRAM_WEBHOOK_SECRET,
+      allowed_updates: ["message"],
+      max_connections: 1,
+    });
+    const code = crypto.randomUUID();
+    const hash = createHash("sha256").update(code).digest("hex");
+    if (this.#link() || this.#resetting) {
+      return { conflict: true } as const;
+    }
+    const expires = Date.now() + 5 * minute;
+    await this.#wakeAt(expires);
+    this.ctx.storage.kv.put("pairing", {
+      conversationId,
+      hash,
+      expires,
+      bot: this.env.TELEGRAM_BOT_USERNAME,
+    } satisfies Pairing);
+    return { link: `https://t.me/${profile.username}?start=${code}` } as const;
+  }
+
+  #clearJobs() {
+    const { kv } = this.ctx.storage;
+    for (const [key] of kv.list({ prefix: jobPrefix })) {
+      kv.delete(key);
+    }
+    kv.delete("pairing");
+    kv.delete("erase");
+    kv.delete("delivery-failed");
+    this.#delivery?.abort();
+  }
+
+  async disconnect(conversationId: string) {
+    const pairing = this.ctx.storage.kv.get<Pairing>("pairing");
+    if (
+      this.#link()?.conversationId === conversationId ||
+      pairing?.conversationId === conversationId
+    ) {
+      const link = this.#link();
+      if (link?.conversationId === conversationId) {
+        this.ctx.storage.kv.put("reserved-chat", link.chatId);
+      }
+      this.ctx.storage.kv.delete("link");
+      this.#clearJobs();
+      await this.#running;
+    }
+  }
+
+  async accept(update: TelegramUpdate) {
+    const { update_id: id, message } = update;
+    const bot = this.env.TELEGRAM_BOT_USERNAME;
+    const receipt = `seen:update:${bot}:${id}`;
+    const now = Date.now();
+    const sent = message.date * 1000;
+    if (
+      message.chat.id !== message.from.id ||
+      sent < now - day ||
+      sent > now + minute
+    ) {
+      return true;
+    }
+    const conversationId = publicTelegram
+      ? telegramConversationId(message.from.id)
+      : null;
+    if (conversationId && this.ctx.id.name !== conversationId) {
+      return true;
+    }
+    const code =
+      !publicTelegram && telegramPairingStart.exec(message.text)?.[1];
+    const hash = code && createHash("sha256").update(code).digest("hex");
+    const pairing = this.ctx.storage.kv.get<Pairing>("pairing");
+    let link = this.#link();
+    if (
+      !publicTelegram &&
+      !code &&
+      link?.chatId !== message.chat.id &&
+      this.ctx.storage.kv.get<number>("reserved-chat") !== message.chat.id
+    ) {
+      return false;
+    }
+    const canPair =
+      !link &&
+      pairing?.bot === bot &&
+      pairing.hash === hash &&
+      pairing.expires > now;
+    if (
+      this.#resetting ||
+      (!canPair &&
+        ((!link && !conversationId) ||
+          (link &&
+            (link.chatId !== message.chat.id ||
+              sent + 999 < link.linkedAt ||
+              (message.message_id !== undefined &&
+                link.pairingMessageId !== undefined &&
+                link.pairingBot === bot &&
+                message.message_id <= link.pairingMessageId))) ||
+          code))
+    ) {
+      return true;
+    }
+    await this.#wakeAt(now);
+    if (
+      !this.#acceptsLink(link) ||
+      (canPair && this.ctx.storage.kv.get<Pairing>("pairing")?.hash !== hash)
+    ) {
+      return true;
+    }
+    const { kv } = this.ctx.storage;
+    if (
+      [...kv.list({ prefix: jobPrefix, limit: pendingLimit })].length >=
+      pendingLimit
+    ) {
+      throw new Error("Laval Telegram inbox is full.");
+    }
+    this.ctx.storage.transactionSync(() => {
+      if (kv.get(receipt)) {
+        return;
+      }
+      const privacyCommand = /^\/(?:export|erase)(?: |$)/u.test(message.text);
+      if (conversationId && !this.#reservePublicMessage(privacyCommand, now)) {
+        return;
+      }
+      kv.put(receipt, now + 2 * day);
+      if (!link && conversationId) {
+        link = {
+          conversationId,
+          chatId: message.chat.id,
+          version: crypto.randomUUID(),
+          linkedAt: 0,
+        };
+        kv.put("link", link);
+      }
+      if (canPair) {
+        this.#linkOwner(pairing, update, now);
+      } else if (link) {
+        this.#putJob(`update:${bot}:${id}`, link, {
+          kind: "input",
+          text: message.text,
+          idempotencyKey: crypto.randomUUID(),
+          receivedAt: now,
+        });
+      }
+    });
+    return true;
+  }
+
+  #linkOwner(
+    pairing: Pairing,
+    { message, update_id: id }: TelegramUpdate,
+    now: number,
+  ) {
+    const { kv } = this.ctx.storage;
+    const link: Link = {
+      conversationId: pairing.conversationId,
+      chatId: message.chat.id,
+      version: crypto.randomUUID(),
+      linkedAt: now,
+      ...(message.message_id !== undefined && {
+        pairingMessageId: message.message_id,
+        pairingBot: this.env.TELEGRAM_BOT_USERNAME,
+      }),
+    };
+    kv.put("link", link);
+    kv.put("reserved-chat", link.chatId);
+    kv.delete("pairing");
+    this.#putJob(`update:${this.env.TELEGRAM_BOT_USERNAME}:${id}`, link, {
+      kind: "message",
+      part: 0,
+      text: "Connected to your private Laval thread. Use /help for commands. Telegram bot chats are not end-to-end encrypted.",
+    });
+  }
+
+  #reservePublicMessage(privacyCommand: boolean, now: number) {
+    const { kv } = this.ctx.storage;
+    const key = privacyCommand ? "privacy-quota" : "message-quota";
+    const today = utcDay(now);
+    const quota = kv.get<{ day: number; count: number }>(key);
+    const count = quota?.day === today ? quota.count : 0;
+    if (count >= (privacyCommand ? 10 : publicDailyMessages)) {
+      return false;
+    }
+    kv.put(key, { day: today, count: count + 1 });
+    return true;
+  }
+
+  async enqueueAlarm(
+    conversationId: string,
+    id: string,
+    payload: { text: string } | { submissionId: string },
+  ) {
+    const link = this.#link();
+    if (
+      (!publicTelegram && !telegramEnabled(this.env)) ||
+      this.#resetting ||
+      link?.conversationId !== conversationId
+    ) {
+      return;
+    }
+    await this.#wakeAt(Date.now());
+    if (!this.#acceptsLink(link)) {
+      return;
+    }
+    const key = `alarm:${id}`;
+    this.ctx.storage.transactionSync(() => {
+      if (this.ctx.storage.kv.get(`seen:${key}`)) {
+        return;
+      }
+      this.ctx.storage.kv.put(`seen:${key}`, Date.now() + 2 * day);
+      this.#putJob(
+        key,
+        link,
+        "text" in payload
+          ? { kind: "message", text: `Reminder: ${payload.text}`, part: 0 }
+          : { kind: "reply", submissionId: payload.submissionId, task: true },
+      );
+    });
+  }
+
+  #putJob(id: string, link: Link, payload: Payload) {
+    const now = Date.now();
+    this.ctx.storage.kv.put(`${jobPrefix}${id}`, {
+      version: link.version,
+      due: now,
+      expires: now + 15 * minute,
+      payload,
+    } satisfies Job);
+  }
+
+  async #wakeAt(time: number) {
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || time < scheduled) {
+      await this.ctx.storage.setAlarm(time);
+    }
+  }
+
+  override async alarm() {
+    const { kv, sql } = this.ctx.storage;
+    const now = Date.now();
+    if (!publicTelegram && !telegramEnabled(this.env)) {
+      this.#clearJobs();
+    }
+    sql.exec("DELETE FROM telegram_updates WHERE expires <= ?", now);
+    for (const [key, expires] of kv.list<number>({ prefix: "seen:" })) {
+      if (expires <= now) {
+        kv.delete(key);
+      }
+    }
+    const pairing = kv.get<Pairing>("pairing");
+    if (pairing && pairing.expires <= now) {
+      kv.delete("pairing");
+    }
+    const confirmation = kv.get<{ expires: number }>("erase");
+    if (confirmation && confirmation.expires <= now) {
+      kv.delete("erase");
+    }
+    const link = this.#link();
+    const entry = [...kv.list<Job>({ prefix: jobPrefix })].toSorted(
+      ([, a], [, b]) => a.due - b.due,
+    )[0];
+    if (entry && entry[1].due <= now && !this.#resetting && link) {
+      // Arm a recovery wake-up before any I/O with an ambiguous outcome.
+      await this.#wakeAt(now + minute);
+      if (this.#acceptsLink(link) && kv.get(entry[0])) {
+        this.#running = this.#process(entry[0], entry[1], link);
+        try {
+          await this.#running;
+        } finally {
+          this.#running = undefined;
+        }
+      }
+    }
+    const next = Math.min(
+      now + day,
+      kv.get<Pairing>("pairing")?.expires ?? Infinity,
+      kv.get<{ expires: number }>("erase")?.expires ?? Infinity,
+      ...Array.from(kv.list<Job>({ prefix: jobPrefix }), ([, { due }]) => due),
+    );
+    if (
+      [...kv.list({ prefix: jobPrefix, limit: 1 })].length ||
+      kv.get("pairing") ||
+      kv.get("erase") ||
+      [...kv.list({ prefix: "seen:", limit: 1 })].length ||
+      sql.exec("SELECT id FROM telegram_updates LIMIT 1").toArray().length
+    ) {
+      await this.#wakeAt(Math.max(Date.now() + 100, next));
+    }
+  }
+
+  async #process(key: string, job: Job, link: Link) {
+    const { kv } = this.ctx.storage;
+    const delivery = new AbortController();
+    this.#delivery = delivery;
+    try {
+      if (
+        job.version !== link.version ||
+        job.expires <= Date.now() ||
+        job.sending
+      ) {
+        throw new TelegramApiError(0);
+      }
+      const next = await this.#step(key, job, link, delivery.signal);
+      if (kv.get(key) && !delivery.signal.aborted) {
+        if (next) {
+          kv.put(key, { ...job, ...next, sending: false });
+        } else {
+          kv.delete(key);
+        }
+      }
+    } catch (error) {
+      if (!kv.get(key) || delivery.signal.aborted) {
+        return;
+      }
+      const retry =
+        error instanceof TelegramApiError
+          ? (error.retryAfter ?? (error.status === 429 ? 3 : undefined))
+          : 3;
+      if (retry && Date.now() + retry * 1000 < job.expires) {
+        kv.put(key, { ...job, sending: false, due: Date.now() + retry * 1000 });
+      } else {
+        kv.delete(key);
+        kv.put("delivery-failed", link.conversationId);
+      }
+    } finally {
+      this.#delivery = undefined;
+    }
+  }
+
+  #step(key: string, job: Job, link: Link, signal: AbortSignal) {
+    const { payload } = job;
+    if (payload.kind === "message" || payload.kind === "export") {
+      return this.#deliver(key, job, payload, link, signal);
+    }
+    if (payload.kind === "reply") {
+      return this.#readReply(payload, link, signal);
+    }
+    return this.#runCommand(key, payload, link, signal);
+  }
+
+  async #deliver(
+    key: string,
+    job: Job,
+    payload: Extract<Payload, { kind: "message" | "export" }>,
+    link: Link,
+    signal: AbortSignal,
+  ): Promise<NextJob | undefined> {
+    const { kv } = this.ctx.storage;
+    const client = conversationClient(this.env, link.conversationId);
+    const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
+    const form = payload.kind === "export" ? new FormData() : null;
+    if (form) {
+      const json = await exportConversation(
+        client,
+        await agent.exportRecords(),
+        timeout,
+      );
+      if (json === null) {
+        return messageJob("The conversation is too large for a single export.");
+      }
+      form.set("chat_id", String(link.chatId));
+      form.set(
+        "document",
+        new Blob([json], { type: "application/json" }),
+        "laval-conversation.json",
+      );
+    }
+    signal.throwIfAborted();
+    // Telegram send methods have no idempotency key. Do not replay an ambiguous send.
+    kv.put(key, { ...job, sending: true });
+    await this.ctx.storage.sync();
+    if (payload.kind === "message") {
+      const chunks = telegramTextChunks(payload.text);
+      const text = chunks[payload.part];
+      if (text) {
+        await telegramCall(
+          this.env,
+          "sendMessage",
+          {
+            chat_id: link.chatId,
+            text,
+            disable_web_page_preview: true,
+            ...(payload.browserControlUrl && payload.part === 0
+              ? {
+                  protect_content: true,
+                  reply_markup: {
+                    inline_keyboard: [
+                      [
+                        {
+                          text: "Open Live View",
+                          url: payload.browserControlUrl,
+                        },
+                      ],
+                    ],
+                  },
+                }
+              : {}),
+          },
+          signal,
+        );
+      }
+      if (payload.part + 1 < chunks.length) {
+        return {
+          due: Date.now() + 1_000,
+          payload: { ...payload, part: payload.part + 1 },
+        };
+      }
+    } else if (form) {
+      await telegramCall(this.env, "sendDocument", form, signal);
+    }
+    return undefined;
+  }
+
+  async #readReply(
+    payload: Extract<Payload, { kind: "reply" }>,
+    link: Link,
+    signal: AbortSignal,
+  ): Promise<NextJob> {
+    const client = conversationClient(this.env, link.conversationId);
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
+    const history = await readHistory(client, 50, timeout);
+    const settlement = history?.settlements.find(
+      ({ submissionId }) => submissionId === payload.submissionId,
+    );
+    if (!history || !settlement) {
+      return { due: Date.now() + 2_000, payload };
+    }
+    if (settlement.outcome !== "completed") {
+      return messageJob(
+        payload.task
+          ? "Laval couldn’t finish the scheduled task."
+          : "Laval couldn’t finish that reply.",
+      );
+    }
+    const id = settlement.answeredBySubmissionId ?? payload.submissionId;
+    const reply = readSubmissionReply(
+      {
+        messages: history.messages.filter(
+          ({ submissionId }) => submissionId === id,
+        ),
+        settlements: history.settlements,
+      },
+      id,
+    );
+    return messageJob(
+      `${payload.task ? "Scheduled task:\n" : ""}${reply.text || "Laval finished without a visible reply."}`,
+    );
+  }
+
+  async #runCommand(
+    key: string,
+    payload: Extract<Payload, { kind: "input" }>,
+    link: Link,
+    signal: AbortSignal,
+  ): Promise<NextJob> {
+    const { kv } = this.ctx.storage;
+    const client = conversationClient(this.env, link.conversationId);
+    const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
+    const { text } = payload;
+    if (text === "/help" || text === "/start") {
+      return messageJob(telegramHelp);
+    }
+    if (/^\/browser(?:\s|$)/u.test(text)) {
+      return this.#browserCommand(text, agent, link.conversationId);
+    }
+    if (text === "/memory") {
+      const notes = await agent.savedMemory();
+      return messageJob(
+        notes.map(({ label, note }) => `${label}: ${note}`).join("\n") ||
+          "No saved notes.",
+      );
+    }
+    if (text === "/alarms") {
+      const { upcoming, recent } = await currentAlarms(agent, client, timeout);
+      return messageJob(
+        [
+          "Upcoming alarms",
+          ...upcoming.map(
+            (alarm) =>
+              `${new Date(alarm.dueAt).toISOString()} — ${alarm.text}\n/cancel ${alarm.id}`,
+          ),
+          "Recent alarms",
+          ...recent.map(({ outcome, result, text: label }) =>
+            outcome === "completed" && result
+              ? `${result.status}: ${label}\n${result.summary}`
+              : `${outcome}: ${label}`,
+          ),
+        ].join("\n"),
+      );
+    }
+    if (text.startsWith("/cancel ")) {
+      const id = z.uuid().safeParse(text.slice(8).trim());
+      return messageJob(
+        id.success && (await agent.cancelAlarm(id.data))
+          ? "Alarm canceled."
+          : "That alarm is no longer available to cancel.",
+      );
+    }
+    if (text === "/export") {
+      return messageJob(
+        "The export contains your Laval conversation, notes, alarms, and to-dos. To send a copy to Telegram, use /export confirm.",
+      );
+    }
+    if (text === "/export confirm") {
+      return { due: Date.now(), payload: { kind: "export" } };
+    }
+    if (text === "/erase") {
+      const code = crypto.randomUUID();
+      kv.put("erase", {
+        code,
+        expires: Date.now() + 5 * minute,
+        version: link.version,
+      });
+      return messageJob(
+        `To erase your Laval conversation, notes, to-dos, and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
+      );
+    }
+    if (text.startsWith("/erase ")) {
+      return this.#confirmErase(key, text, link);
+    }
+    const { idempotencyKey } = payload;
+    if (
+      publicTelegram &&
+      text.startsWith("/") &&
+      !isResearchCommand(text) &&
+      !isBrowserConfirmation(text)
+    ) {
+      return this.#publicReminder(payload, link.conversationId);
+    }
+    const receipt = await client.send({
+      message: chatDelivery(text, idempotencyKey),
+      idempotencyKey,
+      signal: timeout,
+    });
+    signal.throwIfAborted();
+    await telegramCall(
+      this.env,
+      "sendChatAction",
+      { chat_id: link.chatId, action: "typing" },
+      signal,
+    ).catch(() => undefined);
+    return {
+      due: Date.now(),
+      payload: { kind: "reply", submissionId: receipt.submissionId },
+    };
+  }
+
+  async #browserCommand(
+    text: string,
+    agent: DurableObjectStub<ConversationObject>,
+    conversationId: string,
+  ) {
+    if (text === "/browser") {
+      const handoff = await agent.issueBrowserHandoff();
+      if (handoff.status !== "ready") {
+        return this.#browserStatus(handoff.status);
+      }
+      const expires = Date.now() + browserTicketSeconds * 1000;
+      const url = await browserHandoffLink(
+        this.env,
+        conversationId,
+        handoff.code,
+      );
+      if (!url) {
+        return messageJob("Browser takeover is unavailable.");
+      }
+      return {
+        ...messageJob(
+          "Open this one-time link within two minutes. Enter credentials only on the site in Live View. When finished, close that tab and send /browser resume. Use /browser close to end the session.",
+          url,
+        ),
+        expires,
+      };
+    }
+    if (text !== "/browser resume" && text !== "/browser close") {
+      return messageJob("Use /browser, /browser resume, or /browser close.");
+    }
+    const { status } = await agent.browserControl(
+      text.endsWith("resume") ? "resume" : "close",
+    );
+    return this.#browserStatus(status);
+  }
+
+  #browserStatus(status: string) {
+    switch (status) {
+      case "resumed":
+        return messageJob("Laval has control again. Tell me what to do next.");
+      case "closed":
+        return messageJob("Browser closed.");
+      case "no_session":
+        return messageJob("There’s no active browser. Ask me to open a site.");
+      case "handoff_pending":
+        return messageJob(
+          "Close Live View and wait until its one-minute link expires, then send /browser resume again.",
+        );
+      case "busy":
+        return messageJob(
+          "Laval is using the browser. Try again when it finishes.",
+        );
+      default:
+        return messageJob("Couldn’t control the browser. Try again.");
+    }
+  }
+
+  async #publicReminder(
+    { text, receivedAt, idempotencyKey }: Extract<Payload, { kind: "input" }>,
+    conversationId: string,
+  ) {
+    const command = /^\/remind[ \t]+(.+)$/u.exec(text)?.[1];
+    if (!command) {
+      return messageJob(
+        "Use /help for available commands, or /remind in 20m Check the oven to schedule a reminder.",
+      );
+    }
+    const time = parseAlarmTime(command);
+    if (!time || receivedAt === undefined) {
+      return messageJob(
+        "Use /remind in 20m Check the oven, or supply an ISO timestamp with a UTC offset.",
+      );
+    }
+    const alarm = alarmInput.safeParse({
+      id: idempotencyKey,
+      kind: "reminder",
+      text: time.text,
+      dueAt: time.delay ? receivedAt + time.delay : time.absolute,
+    });
+    if (!alarm.success || alarm.data.dueAt > receivedAt + 30 * day) {
+      return messageJob(
+        "Choose a time within 30 days and reminder text up to 500 characters.",
+      );
+    }
+    const result = await this.env.FLUE_ASSISTANT_AGENT.getByName(
+      conversationId,
+    ).createAlarm(alarm.data);
+    return messageJob(
+      result === "scheduled"
+        ? `Reminder set for ${new Date(alarm.data.dueAt).toISOString()}.`
+        : alarmMessages[result],
+    );
+  }
+
+  async #confirmErase(key: string, text: string, link: Link) {
+    const { kv } = this.ctx.storage;
+    const confirmation = kv.get<{
+      code: string;
+      expires: number;
+      version: string;
+    }>("erase");
+    if (
+      !confirmation ||
+      confirmation.version !== link.version ||
+      confirmation.expires <= Date.now() ||
+      text !== `/erase ${confirmation.code}`
+    ) {
+      return messageJob(
+        "That confirmation is invalid or expired. Send /erase to start again.",
+      );
+    }
+    this.#resetting = true;
+    try {
+      kv.delete("erase");
+      await this.ctx.storage.sync();
+      if (!kv.get(key)) {
+        return messageJob("Erasure was canceled.");
+      }
+      await this.env.FLUE_ASSISTANT_AGENT.getByName(
+        link.conversationId,
+      ).eraseConversation();
+      if (kv.get(key)) {
+        for (const [other] of kv.list({ prefix: jobPrefix })) {
+          if (other !== key) {
+            kv.delete(other);
+          }
+        }
+        kv.delete("delivery-failed");
+        kv.put("link", { ...link, linkedAt: Date.now() });
+      }
+      return messageJob(
+        "Erased your Laval conversation, notes, to-dos, and alarms. Telegram history remains.",
+      );
+    } catch {
+      return messageJob("Couldn’t confirm erasure. Use /erase to try again.");
+    } finally {
+      this.#resetting = false;
+    }
+  }
+}

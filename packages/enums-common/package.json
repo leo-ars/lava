@@ -1,0 +1,39 @@
+{
+  "name": "@repo/enums-common",
+  "description": "Shared constrained string values (`as const` objects) for dtos-common, workers, and front-app.",
+  "version": "0.0.0",
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "keywords": [
+    "contracts",
+    "enums",
+    "shared",
+    "typescript"
+  ],
+  "main": "./src/index.ts",
+  "monorepo": {
+    "kind": "library",
+    "role": "enums",
+    "agentGuide": "AGENTS.md"
+  },
+  "private": true,
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "format:check": "pnpm -w exec oxfmt --check packages/enums-common",
+    "format:fix": "pnpm -w exec oxfmt packages/enums-common",
+    "lint:check": "SYNCKIT_TIMEOUT=120000 pnpm -w exec oxlint --no-error-on-unmatched-pattern packages/enums-common",
+    "lint:fix": "SYNCKIT_TIMEOUT=120000 pnpm -w exec oxlint --no-error-on-unmatched-pattern --fix packages/enums-common"
+  },
+  "sideEffects": false,
+  "type": "module",
+  "types": "./src/index.ts"
+}

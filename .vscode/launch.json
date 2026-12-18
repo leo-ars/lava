@@ -1,0 +1,55 @@
+{
+  // Debugging
+  // • front-app (React/Vite SPA): use the Chrome/Edge configs below. Start the dev
+  //   server first (`pnpm dev` or `pnpm turbo run dev --filter=front-app`), then pick a config in
+  //   Run and Debug (F5).
+  // • worker-api (`cf dev`, which runs the Vite dev server): vite.config.ts sets
+  //   `cloudflare({ inspectorPort: 0 })` (ephemeral, per .claude/rules/backend/ports.md),
+  //   so a fixed-port attach cannot target it. Debug it with VS Code's JavaScript Debug
+  //   Terminal instead:
+  //     Ctrl/Cmd+Shift+P → "Debug: JavaScript Debug Terminal" → run `pnpm turbo run dev --filter=worker-api`.
+  //   VS Code auto-attaches and discovers the ephemeral inspector port; set breakpoints
+  //   as usual. (Alternatively, open http://localhost:8700/__debug for Chrome DevTools.)
+  // • worker-api Vitest suite (@cloudflare/vitest-plugin): tests run inside a
+  //   workerd pool, so node-based breakpoint debugging does not apply. Debug those
+  //   through the JS Debug Terminal pattern above or rely on Vitest error output.
+  // • "Debug Vitest (front-app, current file)": open a front-app test file first,
+  //   then F5 with this config. Runs only that file (--no-file-parallelism keeps the
+  //   inspector attach deterministic). Node pool only - see note above for Workers pool.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug Vitest (front-app, current file)",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/apps/front-app",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "exec",
+        "vitest",
+        "run",
+        "--no-file-parallelism",
+        "${relativeFile}"
+      ],
+      "console": "integratedTerminal",
+      "internalConsoleOptions": "openOnSessionStart",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"]
+    },
+    {
+      "name": "Launch front-app (Chrome)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:5174",
+      "webRoot": "${workspaceFolder}/apps/front-app",
+      "sourceMaps": true
+    },
+    {
+      "name": "Launch front-app (Edge)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://localhost:5174",
+      "webRoot": "${workspaceFolder}/apps/front-app",
+      "sourceMaps": true
+    }
+  ]
+}

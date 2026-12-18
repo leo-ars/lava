@@ -1,0 +1,166 @@
+name: CD
+
+on:
+  # No `push: tags:` - the release tag is created with GITHUB_TOKEN, and events from
+  # that token do not start workflow runs, so a tag trigger would be dead code.
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to deploy (e.g. v0.1.0)"
+        required: true
+        type: string
+    # No `secrets:` on purpose: Cloudflare credentials live on the `production`
+    # Environment, and no Turbo token means the build never restores remote-cache
+    # output that a PR run could have planted.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to deploy (e.g. v0.1.0)"
+        required: true
+        type: string
+      bootstrap:
+        description: "First production deploy: create the Workers and apply their triggers"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+  # Not the default `single`, under which a third trigger replaces the pending one
+  # and that release is silently dropped.
+  queue: max
+
+env:
+  DO_NOT_TRACK: "1"
+  TELEMETRY_DISABLED: "1"
+  WRANGLER_SEND_METRICS: "false"
+  CF_SEND_TELEMETRY: "false"
+  CLOUDFLARE_DEPENDENCIES_INSTRUMENTATION: "false"
+  TURBO_UI: "false"
+
+jobs:
+  deploy:
+    name: Deploy production Workers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ vars.VITE_API_BASE_URL }}
+    permissions:
+      contents: write # GitHub Release
+      deployments: write # deployment record for the `production` environment
+    # Cloudflare and GitHub tokens are step-scoped below on purpose - install, build,
+    # and smoke never see them.
+    env:
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+      PANAMA_URL: ${{ vars.PANAMA_URL }}
+      LAVAL_BROWSER_CONTROL_ORIGIN: ${{ vars.PANAMA_URL }}
+      LAVAL_TELEGRAM_WEBHOOK_ORIGIN: ${{ vars.LAVAL_TELEGRAM_WEBHOOK_ORIGIN }}
+      LAVAL_TELEGRAM_STORE_ID: ${{ vars.LAVAL_TELEGRAM_STORE_ID }}
+      VITE_APP_ENVIRONMENT: production
+      VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+      NODE_ENV: production
+      TAG: ${{ inputs.tag }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Fully qualified, so a same-named branch can never shadow the tag.
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+          # Full history: `sentry:deploy` associates every commit since the previous release.
+          fetch-depth: 0
+
+      - name: Resolve release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/actions/cd/resolve-release-version.sh
+
+      - name: Require deploy inputs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?required for CD - a production GitHub Environment secret}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?required for CD - a production GitHub Environment secret}"
+          : "${VITE_API_BASE_URL:?repository variable required - the production origin used as the environment url and smoke target}"
+          : "${PANAMA_URL:?repository variable required - the Laval gateway origin}"
+          : "${LAVAL_TELEGRAM_WEBHOOK_ORIGIN:?required for the Laval webhook}"
+          : "${LAVAL_TELEGRAM_STORE_ID:?required for the Laval bot token binding}"
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
+        with:
+          runtime: node@26
+          install: false
+
+      # Must be a step: `runner` in workflow/job `env:` makes the file unparseable (ops/ci).
+      - name: Enable Node compile cache
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/node-compile-cache" >> "$GITHUB_ENV"
+
+      - run: pnpm install --frozen-lockfile
+
+      # check-types is named explicitly because `build` does not depend on it, and this build
+      # never sees the gate's cache. The trailing `...` adds the packages the apps ship.
+      - run: pnpm turbo run check-types build --filter='./apps/*...'
+      - run: pnpm --filter=personal-agent run build:public
+
+      - name: Create the Workers and apply their triggers
+        if: ${{ inputs.bootstrap }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          pnpm --filter=personal-agent run deploy:public < /dev/null
+          node .github/actions/lib/list-apps.mjs | while IFS=$'\t' read -r app _; do
+            pnpm --filter="$app" run deploy < /dev/null
+          done
+
+      - name: Upload a version of every app
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash .github/actions/cd/upload-versions.sh
+
+      # Before promote, so the new version's first errors already resolve. Non-fatal:
+      # a Sentry outage must not block a release. Sentry project slugs = app names.
+      - name: Upload source maps to Sentry
+        if: ${{ vars.SENTRY_ORG != '' }}
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+        run: pnpm --filter='./apps/*' run --if-present sentry:sourcemaps
+
+      - name: Promote every app @100%
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash .github/actions/cd/promote-versions.sh
+
+      - name: Smoke production health
+        run: node .github/actions/lib/smoke.mjs --url "http-gateway=$VITE_API_BASE_URL" --expect-version "$VERSION"
+
+      - name: Smoke Laval gateway
+        run: node .github/actions/cd/smoke-panama.mjs
+
+      # After smoke, not with the source maps: Sentry resolves a `Fixes <SHORT-ID>` issue
+      # when set-commits links its commit to a release, so this must wait until the fix is live.
+      - name: Mark Sentry releases deployed
+        if: ${{ vars.SENTRY_ORG != '' }}
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+        run: pnpm --filter='./apps/*' run --if-present sentry:deploy
+
+      # GitHub creates the deployment record from the `environment:` above; only the
+      # Release is ours to write.
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/actions/cd/create-github-release.sh

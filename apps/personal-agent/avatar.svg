@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Laval">
+  <defs>
+    <linearGradient id="lava" x2="0" y2="1">
+      <stop stop-color="#ffd584"/>
+      <stop offset=".55" stop-color="#ff893e"/>
+      <stop offset="1" stop-color="#ff463b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="#221321"/>
+  <path fill="url(#lava)" d="M266 76c24 73-18 101-8 151 12-14 24-28 28-55 57 51 92 98 92 154 0 69-51 109-122 109s-122-45-122-107c0-74 55-113 83-163 4 26 4 50-4 72 44-37 58-89 53-161Z"/>
+  <path fill="#fff0bd" d="M258 284c36 39 50 62 50 87 0 31-21 53-52 53s-52-22-52-51c0-26 21-46 35-70 2 17 1 30-2 44 13-16 21-37 21-63Z"/>
+</svg>

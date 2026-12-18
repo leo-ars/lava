@@ -1,0 +1,12 @@
+{
+  "$schema": "https://react.doctor/schema/config.json",
+  "share": false,
+  "noScore": true,
+  "adoptExistingLintConfig": false,
+  "supplyChain": { "enabled": false },
+  "ignore": {
+    "rules": ["deslop/unused-dev-dependency"],
+    "files": [".cloudflare/**"],
+  },
+  "projects": ["front-app"],
+}

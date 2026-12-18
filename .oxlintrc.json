@@ -1,0 +1,364 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": [
+    "eslint",
+    "typescript",
+    "unicorn",
+    "oxc",
+    "import",
+    "promise",
+    "node",
+    "vitest"
+  ],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "error"
+  },
+  "options": {
+    "typeAware": true,
+    "denyWarnings": true,
+    "reportUnusedDisableDirectives": "error",
+    "respectEslintDisableDirectives": false
+  },
+  "ignorePatterns": [
+    "**/*.gen.ts",
+    ".claude/**",
+    ".agents/**",
+    ".vscode/**",
+    ".cursor/**"
+  ],
+  "settings": {
+    "react": {
+      "version": "19.3.1"
+    },
+    "better-tailwindcss": {
+      "entryPoint": "apps/front-app/src/index.css"
+    }
+  },
+  "rules": {
+    "curly": ["error", "all"],
+    "max-lines-per-function": [
+      "error",
+      {
+        "max": 100,
+        "skipBlankLines": true,
+        "IIFEs": true
+      }
+    ],
+    "no-new-func": "error",
+    "no-script-url": "error",
+    "no-unreachable-loop": "error",
+    "no-await-in-loop": "error",
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "ignoreRestSiblings": true
+      }
+    ],
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-ignore": true,
+        "ts-nocheck": true,
+        "ts-expect-error": "allow-with-description"
+      }
+    ],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/parameter-properties": [
+      "error",
+      {
+        "prefer": "class-property"
+      }
+    ],
+    "typescript/switch-exhaustiveness-check": [
+      "error",
+      { "considerDefaultExhaustiveForUnions": true }
+    ],
+    "typescript/prefer-literal-enum-member": "error",
+    "typescript/consistent-type-imports": [
+      "error",
+      { "prefer": "type-imports", "fixStyle": "separate-type-imports" }
+    ],
+    "typescript/consistent-type-exports": [
+      "error",
+      { "fixMixedExportsWithInlineTypeSpecifier": true }
+    ],
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": [
+      "error",
+      {
+        "checksVoidReturn": {
+          "attributes": false
+        }
+      }
+    ],
+    "typescript/await-thenable": "error",
+    "typescript/require-await": "error",
+    "typescript/only-throw-error": [
+      "error",
+      {
+        "allow": [
+          {
+            "from": "package",
+            "package": "@tanstack/router-core",
+            "name": ["Redirect", "NotFoundError"]
+          }
+        ]
+      }
+    ],
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/restrict-template-expressions": "error",
+    "typescript/restrict-plus-operands": "error",
+    "typescript/prefer-nullish-coalescing": "error",
+    "typescript/prefer-optional-chain": "error",
+    "typescript/no-unnecessary-condition": "error",
+    "typescript/strict-void-return": "error",
+    "typescript/no-deprecated": "error",
+    "typescript/no-base-to-string": "error",
+    "typescript/no-duplicate-type-constituents": "error",
+    "typescript/no-redundant-type-constituents": "error",
+    "typescript/no-unnecessary-type-parameters": "error",
+    "typescript/non-nullable-type-assertion-style": "error",
+    "typescript/consistent-type-assertions": "error",
+    "typescript/no-meaningless-void-operator": "error",
+    "typescript/prefer-reduce-type-parameter": "error",
+    "typescript/prefer-find": "error",
+    "typescript/prefer-includes": "error",
+    "typescript/prefer-string-starts-ends-with": "error",
+    "import/no-cycle": ["error", { "maxDepth": 10 }],
+    "import/no-duplicates": "error",
+    "import/no-mutable-exports": "error",
+    "promise/prefer-await-to-then": "error",
+    "promise/no-return-wrap": "error",
+    "promise/spec-only": "error",
+    "unicorn/no-empty-file": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/explicit-timer-delay": "error",
+    "unicorn/filename-case": [
+      "error",
+      {
+        "case": "kebabCase"
+      }
+    ],
+    "unicorn/no-abusive-eslint-disable": "error",
+    "vitest/no-restricted-vi-methods": [
+      "error",
+      {
+        "mock": "Module mocking swaps an import the code under test never chose. Inject a real seam: a fake argument, a Workers env binding, or a tests/helpers/* double.",
+        "doMock": "Module mocking swaps an import the code under test never chose. Inject a real seam: a fake argument, a Workers env binding, or a tests/helpers/* double.",
+        "unmock": "Module mocking swaps an import the code under test never chose. Inject a real seam: a fake argument, a Workers env binding, or a tests/helpers/* double.",
+        "doUnmock": "Module mocking swaps an import the code under test never chose. Inject a real seam: a fake argument, a Workers env binding, or a tests/helpers/* double.",
+        "importMock": "Module mocking swaps an import the code under test never chose. Inject a real seam: a fake argument, a Workers env binding, or a tests/helpers/* double."
+      }
+    ],
+    "vitest/no-identical-title": "error",
+    "vitest/no-restricted-matchers": [
+      "error",
+      {
+        "toBeTruthy": "Passes for almost any value, so a wrong value still passes. Assert the exact value, a format with toMatch or toSatisfy, or a shared-schema parse.",
+        "toBeFalsy": "Passes for null, undefined, 0, and an empty string alike. Assert the exact value, e.g. toBeNull() or toBe(false).",
+        "toBeDefined": "Passes for any value except undefined. Assert the exact value, a format with toMatch or toSatisfy, or a shared-schema parse."
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        ".github/actions/**/*.{js,mjs,cjs}",
+        "**/*.config.{js,mjs,cjs,ts}",
+        "**/vite.config.ts",
+        "**/vitest.config.ts"
+      ],
+      "env": {
+        "node": true
+      },
+      "rules": {
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-return": "off",
+        "typescript/no-unsafe-argument": "off",
+        "max-lines-per-function": "off"
+      }
+    },
+    {
+      "files": [
+        "apps/worker-*/**/*.{ts,js,mjs}",
+        "apps/webhook-*/**/*.{ts,js,mjs}",
+        "apps/mcp-*/**/*.{ts,js,mjs}",
+        "apps/queue-*/**/*.{ts,js,mjs}"
+      ],
+      "env": {
+        "worker": true,
+        "serviceworker": true
+      },
+      "globals": {
+        "ExecutionContext": "readonly",
+        "WebSocketPair": "readonly",
+        "HTMLRewriter": "readonly",
+        "D1Database": "readonly",
+        "KVNamespace": "readonly",
+        "R2Bucket": "readonly",
+        "Queue": "readonly",
+        "DurableObjectNamespace": "readonly",
+        "ServiceWorkerGlobalScope": "readonly"
+      },
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@hono/zod-validator",
+                "message": "Use validator() from @repo/hono-middleware: its failures reach errorHandler as the { error, requestId, issues } envelope."
+              },
+              {
+                "name": "@sentry/hono/cloudflare",
+                "message": "Use sentryMiddleware() from @repo/hono-middleware: it carries the locked-down dataCollection for sensitive data."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/front-*/**/*.{ts,tsx,js,jsx}"],
+      "env": {
+        "browser": true
+      }
+    },
+    {
+      "files": ["apps/front-*/src/**/*.tsx"],
+      "rules": {
+        "unicorn/filename-case": [
+          "error",
+          {
+            "cases": {
+              "kebabCase": true,
+              "pascalCase": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/front-*/src/**/*.{ts,tsx}"],
+      "plugins": [
+        "eslint",
+        "typescript",
+        "unicorn",
+        "oxc",
+        "import",
+        "promise",
+        "node",
+        "vitest",
+        "react",
+        "jsx-a11y"
+      ],
+      "jsPlugins": [
+        "eslint-plugin-better-tailwindcss",
+        "oxlint-plugin-react-doctor",
+        "@tanstack/eslint-plugin-query"
+      ],
+      "rules": {
+        "react/exhaustive-deps": "error",
+        "react/no-array-index-key": "error",
+        "react/rules-of-hooks": "error",
+        "react/error-boundaries": "error",
+        "react/globals": "error",
+        "react/immutability": "error",
+        "react/incompatible-library": "error",
+        "react/preserve-manual-memoization": "error",
+        "react/purity": "error",
+        "react/refs": "error",
+        "react/set-state-in-effect": "error",
+        "react/set-state-in-render": "error",
+        "react/static-components": "error",
+        "react/use-memo": "error",
+        "react/void-use-memo": "error",
+        "react/no-danger": "error",
+        "react/function-component-definition": [
+          "error",
+          {
+            "namedComponents": "function-declaration",
+            "unnamedComponents": "arrow-function"
+          }
+        ],
+        "react-doctor/no-fetch-in-effect": "error",
+        "react-doctor/no-derived-state": "error",
+        "@tanstack/query/exhaustive-deps": "error",
+        "@tanstack/query/stable-query-client": "error",
+        "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }],
+        "better-tailwindcss/enforce-canonical-classes": "error",
+        "better-tailwindcss/no-concatenated-classes": "error",
+        "better-tailwindcss/no-conflicting-classes": "error",
+        "better-tailwindcss/no-deprecated-classes": "error",
+        "better-tailwindcss/no-duplicate-classes": "error",
+        "better-tailwindcss/no-unknown-classes": "error",
+        "better-tailwindcss/no-unnecessary-whitespace": "error",
+        "jsx-a11y/anchor-is-valid": "error",
+        "jsx-a11y/alt-text": "error"
+      }
+    },
+    {
+      "files": ["apps/front-*/src/components/ui/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "#/**",
+                  "!#/utils/**",
+                  "!#/components/ui/**",
+                  "@tanstack/*"
+                ],
+                "message": "components/ui/ holds primitives that import only #/utils/* and other primitives; a component that reads a hook, service, or config lives in src/components/<feature>/."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "**/*.test.{ts,tsx,js,jsx}",
+        "**/tests/**/*.{ts,tsx,js,jsx}",
+        "**/vitest.setup.ts"
+      ],
+      "env": {
+        "vitest": true,
+        "node": true
+      },
+      "rules": {
+        "max-lines-per-function": "off",
+        "import/no-unassigned-import": [
+          "error",
+          { "allow": ["**/*.css", "@testing-library/jest-dom/vitest"] }
+        ],
+        "typescript/no-explicit-any": "off",
+        "typescript/no-non-null-assertion": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-return": "off",
+        "typescript/no-unsafe-argument": "off",
+        "vitest/require-to-throw-message": "off"
+      }
+    }
+  ]
+}

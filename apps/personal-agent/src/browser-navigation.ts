@@ -1,0 +1,182 @@
+import { z } from "zod";
+
+const control = z.object({
+  index: z.number().int().nonnegative(),
+  tag: z.string(),
+  type: z.string(),
+  label: z.string(),
+  destination: z.string().optional(),
+  sensitive: z.boolean(),
+  options: z.array(z.object({ label: z.string(), value: z.string() })),
+});
+
+const pageState = z.object({
+  status: z.literal("page"),
+  url: z.string(),
+  title: z.string(),
+  revision: z.string(),
+  text: z.string(),
+  login: z.boolean(),
+  controls: z.array(control),
+});
+
+const response = z.object({
+  success: z.literal(true),
+  result: z.union([
+    pageState,
+    z.object({ status: z.enum(["changed", "blocked"]) }),
+  ]),
+});
+
+type BrowserStep =
+  | { kind: "open"; url: string }
+  | { kind: "inspect" }
+  | {
+      kind: "apply";
+      expected: string;
+      fields: { index: number; value: string }[];
+      click?: number;
+    };
+
+interface ScriptBinding {
+  script(
+    code: string,
+    options: {
+      library: "playwright";
+      timeout: number;
+      sessionId: string;
+    },
+  ): Promise<Response>;
+}
+
+export function supportsBrowserScript(
+  binding: object,
+): binding is ScriptBinding {
+  const script: unknown = Reflect.get(binding, "script");
+  return typeof script === "function";
+}
+
+const browserProgram = String.raw`
+  const selector = 'a[href],button,input,textarea,select,[role="button"],[role="tab"],[contenteditable="true"]';
+  const snapshot = () => page.evaluate(async (selector) => {
+    const clean = (text, length) => text.replace(/\s+/g, " ").trim().slice(0, length);
+    const login = [...document.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"],input[autocomplete="current-password"],input[autocomplete="new-password"]')]
+      .some(element => element.getClientRects().length > 0);
+    const controls = [];
+    const identity = [];
+    for (const [index, element] of [...document.querySelectorAll(selector)].entries()) {
+      if (!element.getClientRects().length || element.matches(':disabled,[aria-disabled="true"]')) continue;
+      const tag = element.localName;
+      const type = element.getAttribute("role") ?? element.type ?? tag;
+      if (type === "hidden" || type === "file") continue;
+      const label = clean(element.getAttribute("aria-label") || [...(element.labels ?? [])].map(l => l.innerText).join(" ") ||
+        element.getAttribute("placeholder") || element.innerText || element.getAttribute("name") || element.getAttribute("title") || (type === "submit" ? element.value : "") || "", 180);
+      const sensitive = login && (tag === "input" || tag === "textarea" || element.isContentEditable) ||
+        /password|one.time.code|passcode|card.number|cvv|cvc|cc-|security.code|secret|recovery.code/i.test(
+          [type, label, element.name, element.autocomplete].join(" "));
+      const address = tag === "a" ? element.href :
+        type === "submit" && element.form ? (element.getAttribute("formaction") ? element.formAction : element.form.action) : "";
+      const destination = address ? new URL(address, location.href) : null;
+      const visible = {
+        index, tag, type, label, sensitive,
+        ...(destination?.protocol === "https:" ? {destination: destination.origin + destination.pathname} : {}),
+        options: tag === "select" && !sensitive
+          ? [...element.options].filter(option => !option.disabled).slice(0, 40)
+            .map(option => ({label: clean(option.label, 120), value: option.value.slice(0, 200)}))
+          : [],
+      };
+      controls.push(visible);
+      identity.push([visible, element.id, element.name, address, element.getAttribute("target"),
+        element.getAttribute("formmethod"), element.form?.method, element.form?.target,
+        !sensitive && ["input", "textarea", "select"].includes(tag) ? element.value : null,
+        !sensitive && (element.type === "checkbox" || element.type === "radio") ? element.checked : null]);
+      if (controls.length === 60) break;
+    }
+    const {origin, pathname} = location;
+    const text = login ? "" : clean(document.body?.innerText ?? "", 3_000);
+    const revision = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([location.href, text, identity])));
+    return {
+      status: "page", url: origin === "null" ? "about:blank" : origin + pathname,
+      title: clean(document.title, 180), text,
+      revision: Array.from(new Uint8Array(revision), byte => byte.toString(16).padStart(2, "0")).join(""),
+      login, controls: login ? [] : controls,
+    };
+  }, selector);
+  const checkHost = (value) => {
+    const url = new URL(value);
+    return url.protocol === "https:" && hosts.includes(url.hostname) && !url.port && !url.username && !url.password;
+  };
+  let allowWrites = false;
+  const route = async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const read = ["GET", "HEAD", "OPTIONS"].includes(request.method());
+    const asset = ["script", "stylesheet", "image", "font", "media"].includes(request.resourceType());
+    if ((!checkHost(request.url()) && !(url.protocol === "https:" && read && asset)) ||
+        (!read && !allowWrites)) {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  };
+  const context = page.context();
+  await context.route("**/*", route);
+  try {
+    if (step.kind === "open") {
+      const reply = await page.goto(step.url, {waitUntil: "domcontentloaded", timeout: 7000});
+      if (!reply?.ok() || !checkHost(page.url())) return {status:"blocked"};
+    } else if (!checkHost(page.url())) {
+      return {status:"blocked"};
+    }
+    if (step.kind !== "apply") return snapshot();
+    const targets = await page.$$(selector);
+    const current = await snapshot();
+    if (current.login || current.revision !== step.expected) return {status:"changed"};
+    allowWrites = true;
+    for (const {index,value} of step.fields) {
+      const field = current.controls.find(control => control.index === index);
+      if (!field || field.sensitive) return {status:"changed"};
+      const target = targets[index];
+      if (field.tag === "select") await target.selectOption({value}, {timeout: 2500});
+      else await target.fill(value, {timeout: 2500});
+    }
+    if (step.click !== undefined) {
+      if (!checkHost(page.url())) return {status:"blocked"};
+      await targets[step.click].click({timeout: 3500});
+      await page.waitForLoadState("domcontentloaded", {timeout: 2000}).catch(() => {});
+    }
+    return checkHost(page.url()) ? await snapshot() : {status:"blocked"};
+  } finally {
+    await context.unroute("**/*", route);
+  }`;
+
+export async function runBrowserStep(
+  binding: object,
+  session: { id: string; hosts: string[] },
+  step: BrowserStep,
+) {
+  if (!supportsBrowserScript(binding)) {
+    return { status: "unavailable" as const };
+  }
+  const code = `async ({page}) => {
+    const step = ${JSON.stringify(step)};
+    const hosts = ${JSON.stringify(session.hosts)};
+    ${browserProgram}
+  }`;
+  const result = await binding.script(code, {
+    library: "playwright",
+    timeout: 12_000,
+    sessionId: session.id,
+  });
+  if (!result.ok) {
+    await result.body?.cancel();
+    return {
+      status:
+        result.status === 410 ? ("expired" as const) : ("unavailable" as const),
+    };
+  }
+  const parsed = response.safeParse(await result.json());
+  return parsed.success
+    ? parsed.data.result
+    : { status: "unavailable" as const };
+}

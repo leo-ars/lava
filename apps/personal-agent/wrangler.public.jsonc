@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "panama-public",
+  "main": "src/app.ts",
+  "compatibility_date": "2026-10-19",
+  "compatibility_flags": ["nodejs_compat", "enable_abortsignal_rpc"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "upload_source_maps": true,
+  "vars": {
+    "BROWSER_CONTROL_ORIGIN": "",
+    "TELEGRAM_BOT_USERNAME": "lava_telegram_bot",
+  },
+  "ai": { "binding": "AI" },
+  "browser": { "binding": "BROWSER" },
+  "secrets_store_secrets": [
+    {
+      "binding": "TELEGRAM_BOT_TOKEN",
+      "store_id": "00000000000000000000000000000000",
+      "secret_name": "lava_telegram_bot",
+    },
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "FLUE_ASSISTANT_AGENT", "class_name": "FlueAssistantAgent" },
+      { "name": "PANAMA_TELEGRAM", "class_name": "PanamaTelegram" },
+      { "name": "PUBLIC_MODEL_BUDGET", "class_name": "PublicModelBudget" },
+    ],
+  },
+  "exports": {
+    "FlueAssistantAgent": { "type": "durable-object", "storage": "sqlite" },
+    "PanamaTelegram": { "type": "durable-object", "storage": "sqlite" },
+    "PublicModelBudget": { "type": "durable-object", "storage": "sqlite" },
+  },
+}

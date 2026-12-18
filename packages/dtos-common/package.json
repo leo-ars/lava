@@ -1,0 +1,44 @@
+{
+  "name": "@repo/dtos-common",
+  "description": "Shared Zod wire contracts for HTTP, RPC, queue, and webhook boundaries.",
+  "version": "0.0.0",
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "exports": {
+    "./api": {
+      "types": "./src/api/index.ts",
+      "default": "./src/api/index.ts"
+    }
+  },
+  "keywords": [
+    "api",
+    "contracts",
+    "dto",
+    "queue",
+    "rpc",
+    "shared",
+    "webhook",
+    "zod"
+  ],
+  "monorepo": {
+    "kind": "library",
+    "role": "contracts",
+    "agentGuide": "AGENTS.md"
+  },
+  "private": true,
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "format:check": "pnpm -w exec oxfmt --check packages/dtos-common",
+    "format:fix": "pnpm -w exec oxfmt packages/dtos-common",
+    "lint:check": "SYNCKIT_TIMEOUT=120000 pnpm -w exec oxlint --no-error-on-unmatched-pattern packages/dtos-common",
+    "lint:fix": "SYNCKIT_TIMEOUT=120000 pnpm -w exec oxlint --no-error-on-unmatched-pattern --fix packages/dtos-common"
+  },
+  "sideEffects": false,
+  "type": "module"
+}

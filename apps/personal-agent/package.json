@@ -1,0 +1,46 @@
+{
+  "name": "personal-agent",
+  "description": "Laval, a Telegram assistant on Cloudflare Workers.",
+  "version": "0.0.0",
+  "dependencies": {
+    "@flue/runtime": "catalog:",
+    "@flue/sdk": "catalog:",
+    "hono": "catalog:",
+    "jose": "catalog:",
+    "valibot": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "catalog:flue",
+    "@flue/vite": "catalog:",
+    "@repo/typescript-config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  },
+  "monorepo": {
+    "kind": "app",
+    "role": "personal-agent",
+    "devPort": 5175,
+    "deployOrder": 3,
+    "healthPath": "/api/health",
+    "agentGuide": "AGENTS.md"
+  },
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "build:public": "vite build --mode public-telegram",
+    "check-types": "tsc --noEmit",
+    "deploy": "wrangler deploy --config dist/personal_agent/wrangler.json",
+    "deploy:check": "wrangler deploy --config dist/personal_agent/wrangler.json --dry-run",
+    "deploy:public": "wrangler deploy --config .cloudflare/public-build/personal_agent/wrangler.json",
+    "dev": "vite dev",
+    "test": "vitest run",
+    "types": "mkdir -p .cloudflare/types && wrangler types --config wrangler.jsonc --strict-vars false .cloudflare/types/index.d.ts && wrangler types --config wrangler.public.jsonc --env-interface PublicTelegramEnv --include-runtime false --strict-vars false .cloudflare/types/public-telegram.d.ts",
+    "upload": "wrangler versions upload --config dist/personal_agent/wrangler.json --name personal-agent",
+    "upload:public": "wrangler versions upload --config .cloudflare/public-build/personal_agent/wrangler.json --name panama-public"
+  },
+  "type": "module"
+}

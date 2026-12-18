@@ -1,0 +1,13 @@
+diff --git a/dist/cloudflare/workers-ai-provider.mjs b/dist/cloudflare/workers-ai-provider.mjs
+index 15cf2f7d1304188721b767d914a7b88d2d5f1408..2d85afad7c1537b52ba2a0f9ae77aea7dffbb6c4 100644
+--- a/dist/cloudflare/workers-ai-provider.mjs
++++ b/dist/cloudflare/workers-ai-provider.mjs
+@@ -256,7 +256,7 @@ function* parseSseEvents(block) {
+ 	try {
+ 		yield JSON.parse(data);
+ 	} catch {
+-		console.error(`Workers AI: dropping unparseable SSE data payload: ${data.slice(0, 200)}`);
++		console.error("Workers AI: dropping unparseable SSE data payload");
+ 	}
+ }
+ function isAbortError(error) {

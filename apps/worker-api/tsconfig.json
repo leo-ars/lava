@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "@repo/typescript-config/workers.json",
+  "include": ["src/**/*.ts", "cloudflare.config.ts", ".cloudflare/types"],
+  "exclude": ["node_modules/"]
+}

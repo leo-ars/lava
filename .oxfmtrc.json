@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 80,
+  "proseWrap": "preserve",
+  "jsdoc": true,
+  "sortImports": {
+    "partitionByNewline": true,
+    "newlinesBetween": false,
+    "groups": [
+      "type-import",
+      ["value-builtin", "value-external"],
+      "type-internal",
+      "value-internal",
+      ["type-parent", "type-sibling", "type-index"],
+      ["value-parent", "value-sibling", "value-index"],
+      "unknown"
+    ]
+  },
+  "sortTailwindcss": {
+    "stylesheet": "apps/front-app/src/index.css"
+  },
+  "ignorePatterns": [
+    "**/*.gen.ts",
+    // package.json field order is owned by `syncpack format` (`pnpm
+    // deps:format`); its sort order differs from oxfmt's sortPackageJson.
+    "**/package.json",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/*.yaml",
+    "**/*.yml",
+    ".claude/**",
+    ".agents/**",
+    ".vscode/**",
+    ".cursor/**"
+  ]
+}

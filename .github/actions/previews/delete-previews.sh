@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=./lib.sh
+. "$(dirname "$0")/lib.sh"
+
+name="$(resolve_preview_name)"
+apps="$(node .github/actions/lib/list-apps.mjs)"
+
+failed=()
+while IFS=$'\t' read -r app _dir role _health; do
+  [ "$role" != "personal-agent" ] || continue
+  if ! pnpm exec cf previews delete "$name" --worker "${app}-production" \
+    --force < /dev/null; then
+    failed+=("$app")
+  fi
+done <<< "$apps"
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "::error::Deleting Preview '${name}' failed for ${failed[*]}." >&2
+  exit 1
+fi

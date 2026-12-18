@@ -1,0 +1,26 @@
+# Search/index exclusion only - unlike .cursorignore, these stay readable by Agent, Tab, and Inline Edit.
+
+# Committed lockfile - huge, low signal, but sometimes read to confirm a resolved version
+pnpm-lock.yaml
+
+# Type declarations - readable but not search-worthy
+**/vite-env.d.ts
+
+# Agent skills load on demand by name; .claude/skills/* symlink into .agents/skills/, so list both
+.agents/skills/**
+.claude/skills/**
+
+# Generated database migration artifacts (SQL + JSON snapshots)
+**/drizzle/migrations/**
+
+# Build outputs & caches (also gitignored - listed to guarantee they never reach the index)
+**/.cloudflare/
+**/dist/
+**/build/
+**/.turbo/
+**/.wrangler/
+**/.tanstack/
+**/.vite/
+**/coverage/
+**/*.tsbuildinfo
+**/*.map

@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+  # Not the default `single`, under which a third push replaces the pending run and
+  # that release is silently dropped.
+  queue: max
+
+env:
+  DO_NOT_TRACK: "1"
+  TELEMETRY_DISABLED: "1"
+  WRANGLER_SEND_METRICS: "false"
+  CF_SEND_TELEMETRY: "false"
+
+jobs:
+  # Runs in both modes. While a release PR is open the mode is always `version`, so a
+  # gate placed only on the release path would leave main unvalidated for its whole life.
+  gate:
+    name: Validate main
+    permissions:
+      contents: read
+    uses: $/.github/workflows/ci.yml
+    secrets:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+
+  select-mode:
+    name: Detect changesets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.select-mode.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
+        with:
+          runtime: node@26
+          install: false
+      - run: pnpm install --frozen-lockfile
+      - id: select-mode
+        uses: changesets/action/select-mode@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+
+  version:
+    name: Open release PR
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # push changeset-release/main
+      pull-requests: write # open the release PR
+      actions: write # dispatch ci.yml on the release branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: changelog commit attribution (@changesets/git
+          # getCommitsThatAddFiles) loops `git fetch --deepen=50` in shallow clones,
+          # an anonymous fetch under persist-credentials: false. blob:none keeps it cheap.
+          fetch-depth: 0
+          filter: blob:none
+      - uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
+        with:
+          runtime: node@26
+          install: false
+      - run: pnpm install --frozen-lockfile
+      - id: version
+        uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          commit-message: "chore(release): version packages"
+          pr-title: "chore: release"
+        env:
+          # Not for the action, which uses its own `github-token` input - this is read by
+          # @changesets/changelog-github inside the `changeset version` child process.
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Correct the release PR contract
+        if: steps.version.outputs.pr-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.version.outputs.pr-number }}
+        run: bash .github/actions/release/comment-release-pr-contract.sh
+
+      - name: Run CI on the release PR
+        if: steps.version.outputs.pr-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run ci.yml --ref changeset-release/main
+
+  tag:
+    name: Tag release
+    needs: [select-mode, gate]
+    if: needs.select-mode.outputs.mode != 'version'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the release tag
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      created: ${{ steps.tag.outputs.created }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Tag released version
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/actions/release/create-release-tag.sh
+
+  # `created` is false when the tag already existed, so re-running never re-deploys.
+  # Redeploy an existing tag with cd.yml's workflow_dispatch.
+  # CD_ENABLED gates production: set the repository variable to 'true' in the same act as
+  # adding the `production` Environment secrets. Unset leaves this job `skipped`, which is
+  # visible - a paused job inside cd.yml reported success to this caller instead.
+  deploy:
+    name: Deploy release
+    needs: tag
+    if: needs.tag.outputs.created == 'true' && vars.CD_ENABLED == 'true'
+    permissions:
+      contents: write # GitHub Release in cd.yml
+      deployments: write # production deployment record in cd.yml
+    uses: $/.github/workflows/cd.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

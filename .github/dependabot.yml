@@ -1,0 +1,35 @@
+# Dependabot version updates. No docker / docker-compose ecosystems (none in
+# this repo). Absent options (`labels`, group `dependency-type`) are absent on
+# purpose - add only when the DX need is clear.
+version: 2
+
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+      exclude: ["@cloudflare/*", "cf", "wrangler", "miniflare", "typescript"]
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    # First match wins: Cloudflare betas get their own PR, so one red bump does not block the rest.
+    groups:
+      cloudflare:
+        patterns: ["@cloudflare/*", "cf", "wrangler", "miniflare"]
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        patterns: ["*"]
