@@ -7,6 +7,7 @@ import {
   runBrowserStep,
   supportsBrowserScript,
 } from "./browser-navigation.ts";
+import { lookupBrowserSession } from "./browser-session.ts";
 import { publicUrl } from "./browser.ts";
 import { publicTelegram } from "./telegram-api.ts";
 
@@ -124,7 +125,7 @@ export class InteractiveBrowser {
   }
 
   async #close(session: Session) {
-    const active = await env.BROWSER.getSession(session.id);
+    const active = await lookupBrowserSession(env.BROWSER, session.id);
     if (active && !active.endTime) {
       await env.BROWSER.closeSession(session.id);
     }
@@ -158,7 +159,7 @@ export class InteractiveBrowser {
       }
       let current = this.#session();
       if (current) {
-        const active = await env.BROWSER.getSession(current.id);
+        const active = await lookupBrowserSession(env.BROWSER, current.id);
         if (!active || active.endTime) {
           this.#forget();
           current = undefined;
@@ -371,7 +372,8 @@ export class InteractiveBrowser {
   issueHandoff() {
     return this.#exclusive(async () => {
       const session = this.#session();
-      const active = session && (await env.BROWSER.getSession(session.id));
+      const active =
+        session && (await lookupBrowserSession(env.BROWSER, session.id));
       if (!session || !active || active.endTime) {
         this.#forget();
         return { status: "no_session" as const };
@@ -411,7 +413,7 @@ export class InteractiveBrowser {
       this.#delete(draftKey);
       delete session.ticket;
       this.#put(sessionKey, session);
-      const active = await env.BROWSER.getSession(session.id);
+      const active = await lookupBrowserSession(env.BROWSER, session.id);
       if (!active || active.endTime) {
         this.#forget();
         return { status: "no_session" };
