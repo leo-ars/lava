@@ -2,4 +2,4 @@
 "personal-agent": minor
 ---
 
-Rename the assistant to Laval
+Rename the assistant to Lava

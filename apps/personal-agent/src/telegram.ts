@@ -18,6 +18,8 @@ import {
   readHistory,
 } from "./conversation-storage.ts";
 import { chatDelivery } from "./conversation.ts";
+import { reportIssue } from "./issues.ts";
+import { isPublicModelBudgetExhausted } from "./model.ts";
 import { utcDay } from "./public-model-budget.ts";
 import {
   publicTelegram,
@@ -26,6 +28,7 @@ import {
   telegramConversationId,
   telegramEnabled,
   telegramPairingStart,
+  telegramReplyText,
   telegramTextChunks,
   telegramWebhookPath,
   type TelegramUpdate,
@@ -36,9 +39,26 @@ const day = 24 * 60 * minute;
 const pendingLimit = 30;
 const publicDailyMessages = 40;
 const jobPrefix = "job:";
-const telegramHelp = publicTelegram
-  ? "Welcome to Laval. Ask me to browse a site, prepare a form, search the web, or manage to-dos. Use /browser to control your browser, or /memory, /alarms, /export, or /erase. Telegram bot chats are not end-to-end encrypted."
-  : "Welcome to Laval. Ask me to browse a site, prepare a reservation or contact request, set a reminder, or show your to-dos. Use /browser to control the private browser, or /memory, /alarms, /search, /read, /export, or /erase.";
+const telegramHelp = [
+  "🔥 Hi, I’m Lava.",
+  [
+    "Try sending me one of these:",
+    "• Find the official site for the Louvre and check when it opens.",
+    "• Remember travel: I prefer direct flights.",
+    "• Open the restaurant’s site and prepare a table request for two.",
+    ...(!publicTelegram
+      ? ["• Remind me tomorrow at 10 a.m. to renew my passport."]
+      : []),
+  ].join("\n"),
+  [
+    "/browser — take over the browser to sign in",
+    "/memory — see saved notes",
+    "/alarms — see alarms",
+    "/export — download your data",
+    "/erase — erase your Lava data",
+  ].join("\n"),
+  "Telegram bot chats aren’t end-to-end encrypted.",
+].join("\n\n");
 const botProfile = z.object({ username: z.string().regex(/^\w{5,32}$/u) });
 const webhookInfo = z.object({
   url: z.string(),
@@ -246,7 +266,7 @@ export class PanamaTelegram extends DurableObject {
       [...kv.list({ prefix: jobPrefix, limit: pendingLimit })].length >=
       pendingLimit
     ) {
-      throw new Error("Laval Telegram inbox is full.");
+      throw new Error("Lava Telegram inbox is full.");
     }
     this.ctx.storage.transactionSync(() => {
       if (kv.get(receipt)) {
@@ -302,7 +322,7 @@ export class PanamaTelegram extends DurableObject {
     this.#putJob(`update:${this.env.TELEGRAM_BOT_USERNAME}:${id}`, link, {
       kind: "message",
       part: 0,
-      text: "Connected to your private Laval thread. Use /help for commands. Telegram bot chats are not end-to-end encrypted.",
+      text: "Connected to your private Lava thread. Use /help for commands. Telegram bot chats are not end-to-end encrypted.",
     });
   }
 
@@ -455,6 +475,10 @@ export class PanamaTelegram extends DurableObject {
       } else {
         kv.delete(key);
         kv.put("delivery-failed", link.conversationId);
+        reportIssue(
+          "telegram",
+          error instanceof TelegramApiError ? error.status : undefined,
+        );
       }
     } finally {
       this.#delivery = undefined;
@@ -497,7 +521,7 @@ export class PanamaTelegram extends DurableObject {
       form.set(
         "document",
         new Blob([json], { type: "application/json" }),
-        "laval-conversation.json",
+        "lava-conversation.json",
       );
     }
     signal.throwIfAborted();
@@ -561,10 +585,15 @@ export class PanamaTelegram extends DurableObject {
       return { due: Date.now() + 2_000, payload };
     }
     if (settlement.outcome !== "completed") {
+      if (publicTelegram && isPublicModelBudgetExhausted(settlement.error)) {
+        return messageJob(
+          "Lava has reached today’s shared AI limit. Try again after midnight UTC. /help, /memory, and /export still work.",
+        );
+      }
       return messageJob(
         payload.task
-          ? "Laval couldn’t finish the scheduled task."
-          : "Laval couldn’t finish that reply.",
+          ? "Lava couldn’t finish the scheduled task."
+          : "Lava couldn’t finish that reply.",
       );
     }
     const id = settlement.answeredBySubmissionId ?? payload.submissionId;
@@ -578,7 +607,7 @@ export class PanamaTelegram extends DurableObject {
       id,
     );
     return messageJob(
-      `${payload.task ? "Scheduled task:\n" : ""}${reply.text || "Laval finished without a visible reply."}`,
+      `${payload.task ? "Scheduled task:\n" : ""}${telegramReplyText(reply.text) || "Lava finished without a visible reply."}`,
     );
   }
 
@@ -634,7 +663,7 @@ export class PanamaTelegram extends DurableObject {
     }
     if (text === "/export") {
       return messageJob(
-        "The export contains your Laval conversation, notes, alarms, and to-dos. To send a copy to Telegram, use /export confirm.",
+        "The export contains your Lava conversation, notes, alarms, and to-dos. To send a copy to Telegram, use /export confirm.",
       );
     }
     if (text === "/export confirm") {
@@ -648,7 +677,7 @@ export class PanamaTelegram extends DurableObject {
         version: link.version,
       });
       return messageJob(
-        `To erase your Laval conversation, notes, to-dos, and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
+        `To erase your Lava conversation, notes, to-dos, and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
       );
     }
     if (text.startsWith("/erase ")) {
@@ -720,7 +749,7 @@ export class PanamaTelegram extends DurableObject {
   #browserStatus(status: string) {
     switch (status) {
       case "resumed":
-        return messageJob("Laval has control again. Tell me what to do next.");
+        return messageJob("Lava has control again. Tell me what to do next.");
       case "closed":
         return messageJob("Browser closed.");
       case "no_session":
@@ -731,7 +760,7 @@ export class PanamaTelegram extends DurableObject {
         );
       case "busy":
         return messageJob(
-          "Laval is using the browser. Try again when it finishes.",
+          "Lava is using the browser. Try again when it finishes.",
         );
       default:
         return messageJob("Couldn’t control the browser. Try again.");
@@ -812,7 +841,7 @@ export class PanamaTelegram extends DurableObject {
         kv.put("link", { ...link, linkedAt: Date.now() });
       }
       return messageJob(
-        "Erased your Laval conversation, notes, to-dos, and alarms. Telegram history remains.",
+        "Erased your Lava conversation, notes, to-dos, and alarms. Telegram history remains.",
       );
     } catch {
       return messageJob("Couldn’t confirm erasure. Use /erase to try again.");

@@ -4,7 +4,7 @@
 
 A minimal, production-oriented monorepo starter: **pnpm workspaces** + **Turborepo**, **Cloudflare Workers** + **Hono**, and a **React (Vite) SPA** styled with **Tailwind CSS v4**. `front-app` talks to `worker-api` over **HTTP**; Worker-to-Worker calls use **service-binding RPC**. Architecture diagram: [README.md](README.md).
 
-`apps/personal-agent` is Laval, a Telegram assistant. It serves its webhook and temporary browser handoff through Hono and uses Flue for its SQLite-backed Durable Objects. The starter apps remain independent reference apps. Use the product's own `AGENTS.md` and scope Turbo commands to `personal-agent` when working on it.
+`apps/personal-agent` is Lava, a Telegram assistant. It serves its webhook and temporary browser handoff through Hono and uses Flue for its SQLite-backed Durable Objects. The starter apps remain independent reference apps. Use the product's own `AGENTS.md` and scope Turbo commands to `personal-agent` when working on it.
 
 ## Quick Start
 

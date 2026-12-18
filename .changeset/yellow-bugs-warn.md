@@ -2,4 +2,4 @@
 "personal-agent": minor
 ---
 
-**Breaking:** Move Laval chat to Telegram and keep a temporary browser takeover link
+**Breaking:** Move Lava chat to Telegram and keep a temporary browser takeover link

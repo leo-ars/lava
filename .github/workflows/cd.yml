@@ -56,9 +56,9 @@ jobs:
     env:
       VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
       PANAMA_URL: ${{ vars.PANAMA_URL }}
-      LAVAL_BROWSER_CONTROL_ORIGIN: ${{ vars.PANAMA_URL }}
-      LAVAL_TELEGRAM_WEBHOOK_ORIGIN: ${{ vars.LAVAL_TELEGRAM_WEBHOOK_ORIGIN }}
-      LAVAL_TELEGRAM_STORE_ID: ${{ vars.LAVAL_TELEGRAM_STORE_ID }}
+      LAVA_BROWSER_CONTROL_ORIGIN: ${{ vars.PANAMA_URL }}
+      LAVA_TELEGRAM_WEBHOOK_ORIGIN: ${{ vars.LAVA_TELEGRAM_WEBHOOK_ORIGIN }}
+      LAVA_TELEGRAM_STORE_ID: ${{ vars.LAVA_TELEGRAM_STORE_ID }}
       VITE_APP_ENVIRONMENT: production
       VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
       NODE_ENV: production
@@ -87,9 +87,9 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?required for CD - a production GitHub Environment secret}"
           : "${CLOUDFLARE_ACCOUNT_ID:?required for CD - a production GitHub Environment secret}"
           : "${VITE_API_BASE_URL:?repository variable required - the production origin used as the environment url and smoke target}"
-          : "${PANAMA_URL:?repository variable required - the Laval gateway origin}"
-          : "${LAVAL_TELEGRAM_WEBHOOK_ORIGIN:?required for the Laval webhook}"
-          : "${LAVAL_TELEGRAM_STORE_ID:?required for the Laval bot token binding}"
+          : "${PANAMA_URL:?repository variable required - the Lava gateway origin}"
+          : "${LAVA_TELEGRAM_WEBHOOK_ORIGIN:?required for the Lava webhook}"
+          : "${LAVA_TELEGRAM_STORE_ID:?required for the Lava bot token binding}"
 
       - name: Setup pnpm and Node.js
         uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
@@ -145,7 +145,7 @@ jobs:
       - name: Smoke production health
         run: node .github/actions/lib/smoke.mjs --url "http-gateway=$VITE_API_BASE_URL" --expect-version "$VERSION"
 
-      - name: Smoke Laval gateway
+      - name: Smoke Lava gateway
         run: node .github/actions/cd/smoke-panama.mjs
 
       # After smoke, not with the source maps: Sentry resolves a `Fixes <SHORT-ID>` issue

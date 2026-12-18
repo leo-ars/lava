@@ -8,9 +8,9 @@
     },
     "build": {
       "env": [
-        "LAVAL_BROWSER_CONTROL_ORIGIN",
-        "LAVAL_TELEGRAM_WEBHOOK_ORIGIN",
-        "LAVAL_TELEGRAM_STORE_ID"
+        "LAVA_BROWSER_CONTROL_ORIGIN",
+        "LAVA_TELEGRAM_WEBHOOK_ORIGIN",
+        "LAVA_TELEGRAM_STORE_ID"
       ],
       "outputs": ["dist/**"]
     },

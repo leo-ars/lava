@@ -1,8 +1,8 @@
 import type { CloudflareAIBinding } from "@flue/runtime/cloudflare/workers-ai";
 import { DurableObject } from "cloudflare:workers";
-import { assistantModelId } from "./model.ts";
+import { assistantModelId, publicModelBudgetError } from "./model.ts";
 
-const dailyModelCalls = 20;
+const dailyModelCalls = 100;
 const dailyResearchRequests = 10;
 const dailyBrowserSessions = 10;
 export const publicOutputLimit = 1_024;
@@ -52,10 +52,10 @@ export function publicModelBinding(
   return {
     async run(model, inputs, options) {
       if (model !== assistantModelId) {
-        throw new Error("Model unavailable for public Laval.");
+        throw new Error("Model unavailable for public Lava.");
       }
       if (!(await env.PUBLIC_MODEL_BUDGET.getByName("daily").reserve())) {
-        throw new Error("Public Laval daily model budget exhausted.");
+        throw new Error(publicModelBudgetError);
       }
       const capped: Record<string, unknown> = {
         ...inputs,
