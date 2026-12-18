@@ -25,10 +25,11 @@ export async function transcribeVoice(
       await telegramCall(env, "getFile", { file_id: voice.file_id }, timeout),
     );
     const token = await telegramToken(env);
+    // Workers rejects redirect: "error". Never follow redirects with a bot token.
     const response = await fetch(
       `https://api.telegram.org/file/bot${token}/${info.file_path}`,
       {
-        redirect: "error",
+        redirect: "manual",
         signal: timeout,
       },
     );

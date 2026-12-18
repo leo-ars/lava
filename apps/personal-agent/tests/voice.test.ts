@@ -24,7 +24,12 @@ test("supports private voice messages and rejects ambiguous updates", () => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function setup(text: string, allowed = true, path = "voice/file_42.oga") {
+function setup(
+  text: string,
+  allowed = true,
+  path = "voice/file_42.oga",
+  status = 200,
+) {
   const run = vi
     .fn<() => Promise<{ text: string }>>()
     .mockResolvedValue({ text });
@@ -40,7 +45,7 @@ function setup(text: string, allowed = true, path = "voice/file_42.oga") {
     .mockResolvedValueOnce(
       Response.json({ ok: true, result: { file_path: path } }),
     )
-    .mockResolvedValueOnce(new Response("OggS"));
+    .mockResolvedValueOnce(new Response("OggS", { status }));
   vi.stubGlobal("fetch", request);
   const transcribe = (guest = true, duration = 3) =>
     transcribeVoice(
@@ -57,7 +62,7 @@ test("sends Telegram audio to Whisper with transcription in the original languag
   expect(await transcribe()).toEqual({ text: "Bonjour" });
   expect(request).toHaveBeenLastCalledWith(
     "https://api.telegram.org/file/bot1:test/voice/file_42.oga",
-    expect.objectContaining({ redirect: "error" }),
+    expect.objectContaining({ redirect: "manual" }),
   );
   expect(run).toHaveBeenCalledWith(
     "@cf/openai/whisper-large-v3-turbo",
@@ -88,4 +93,20 @@ test("rejects unexpected file paths before download", async () => {
   const { transcribe, request } = setup("hello", true, "../secret");
   expect(await transcribe()).toHaveProperty("error");
   expect(request).toHaveBeenCalledOnce();
+});
+
+test("rejects Telegram redirects without following them or calling Whisper", async () => {
+  const { transcribe, request, run } = setup(
+    "hello",
+    true,
+    "voice/file_42.oga",
+    302,
+  );
+  expect(await transcribe()).toHaveProperty("error");
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith(
+    expect.any(String),
+    expect.objectContaining({ redirect: "manual" }),
+  );
+  expect(run).not.toHaveBeenCalled();
 });
