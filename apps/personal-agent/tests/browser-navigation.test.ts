@@ -1,5 +1,9 @@
 import { expect, test } from "vitest";
-import { navigationHosts, runBrowserStep } from "../src/browser-navigation.ts";
+import {
+  browserOpenReply,
+  navigationHosts,
+  runBrowserStep,
+} from "../src/browser-navigation.ts";
 
 test("permits the www redirect without allowing unrelated hosts", () => {
   expect(navigationHosts("benyshotdog.com")).toEqual([
@@ -45,3 +49,26 @@ test.each([404, 410])(
     expect(result.status).toBe("expired");
   },
 );
+
+test("direct browser replies count fields without leaking content", () => {
+  const page = {
+    status: "page",
+    text: "private",
+    controls: [
+      { tag: "button", sensitive: false },
+      { tag: "input", sensitive: true },
+      { tag: "textarea", sensitive: false, label: "private" },
+    ],
+  };
+  const reply = browserOpenReply(page);
+  expect(reply).toContain("fields: 1");
+  expect(reply).not.toContain("private");
+  expect(browserOpenReply({ ...page, login: true })).not.toContain("fields");
+  expect(
+    browserOpenReply({
+      status: "unavailable",
+      reason: "script_http",
+      httpStatus: 429,
+    }),
+  ).toContain("script_http HTTP 429");
+});

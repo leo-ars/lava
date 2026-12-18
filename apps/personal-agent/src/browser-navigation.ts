@@ -197,3 +197,39 @@ export async function runBrowserStep(
     ? parsed.data.result
     : { status: "unavailable" as const, reason: "script_response" };
 }
+
+// Keep page text, form values, URLs and session identifiers out of direct replies.
+export function browserOpenReply(result: {
+  status: string;
+  reason?: string;
+  httpStatus?: number;
+  login?: boolean;
+  controls?: { tag: string; sensitive: boolean }[];
+}) {
+  switch (result.status) {
+    case "page": {
+      if (result.login) {
+        return "Page opened. Use /browser to sign in yourself.";
+      }
+      const fields =
+        result.controls?.filter(
+          (item) =>
+            !item.sensitive &&
+            ["input", "select", "textarea"].includes(item.tag),
+        ).length ?? 0;
+      return `Page opened in Chromium. Visible non-sensitive form fields: ${fields}. Tell me what to prepare on the open page, or use /browser to take over.`;
+    }
+    case "another_site":
+      return "Another site is open. Send /browser close before opening a different site.";
+    case "browser_limit":
+      return "Today's shared browser limit has been reached. Try again after midnight UTC.";
+    case "handoff":
+      return "Close Live View and send /browser resume first.";
+    case "invalid_url":
+      return "Use /browser open with a public HTTPS URL.";
+    case "busy":
+      return "The browser is busy. Try again when the current action finishes.";
+    default:
+      return `Browser error (${result.reason ?? result.status}${result.httpStatus ? ` HTTP ${result.httpStatus}` : ""}). Send /browser close to reset the session before retrying.`;
+  }
+}

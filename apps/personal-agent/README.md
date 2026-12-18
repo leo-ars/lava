@@ -13,7 +13,7 @@ Send a Telegram voice note (Ogg/Opus, up to 2 minutes and 4 MiB) for a text repl
 
 ## Browser takeover
 
-Ask Lava to open the site, then send `/browser`. Open the one-time link within two minutes and select **Take over browser**. Lava opens Cloudflare Live View. Enter credentials only on the destination site in Live View. Close the tab afterward and send `/browser resume` in Telegram. Use `/browser close` to end the session.
+Ask Lava to open the site or send `/browser open https://example.com` for a direct status and field count from Chromium. To take control, send `/browser`. Open the one-time link within two minutes and select **Take over browser**. Lava opens Cloudflare Live View. Enter credentials only on the destination site in Live View. Close the tab afterward and send `/browser resume` in Telegram. Use `/browser close` to end the session.
 
 There is no web chat or Telegram Login registration. The temporary page only redeems a browser takeover link. The link grants access to the current browser session, so keep it private. Browser sessions expire after eight minutes idle or 15 minutes total.
 

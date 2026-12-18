@@ -30,6 +30,7 @@ import {
   type AlarmScheduler,
   type ScheduledAlarm,
 } from "../alarms.ts";
+import { browserOpenReply } from "../browser-navigation.ts";
 import { ownerCommandTag } from "../chat-message.ts";
 import { exportRecordLimit } from "../conversation-storage.ts";
 import {
@@ -313,6 +314,17 @@ function withBrowser(
       }
     }
 
+    async openBrowserPage(url: string) {
+      if (this.erasing) {
+        return "Browser unavailable during erasure.";
+      }
+      const browser = new InteractiveBrowser(this.ctx.storage.sql);
+      const result = await browser.open(url, [], (id, when) =>
+        this.scheduleBrowserExpiry(id, when.getTime()),
+      );
+      return browserOpenReply(result);
+    }
+
     issueBrowserHandoff() {
       if (this.erasing) {
         return { status: "unavailable" as const };
@@ -451,6 +463,7 @@ export const cloudflare = extend<ConversationAgent, Cloudflare.Env>({
 
 export interface ConversationObject extends DurableObject {
   eraseConversation(): Promise<void>;
+  openBrowserPage(url: string): Promise<string>;
   issueBrowserHandoff(): ReturnType<InteractiveBrowser["issueHandoff"]>;
   browserControl(
     action: Parameters<InteractiveBrowser["control"]>[0],

@@ -52,6 +52,7 @@ const telegramHelp = [
       : []),
   ].join("\n"),
   [
+    "/browser open https://example.com — open a page directly",
     "/browser — take over the browser to sign in",
     "/memory — see saved notes",
     "/alarms — see alarms",
@@ -747,6 +748,10 @@ export class PanamaTelegram extends DurableObject {
     agent: DurableObjectStub<ConversationObject>,
     conversationId: string,
   ) {
+    const target = /^\/browser open (https:\/\/\S{1,2040})$/iu.exec(text)?.[1];
+    if (target) {
+      return messageJob(await agent.openBrowserPage(target));
+    }
     if (text === "/browser") {
       const handoff = await agent.issueBrowserHandoff();
       if (handoff.status !== "ready") {
@@ -770,7 +775,9 @@ export class PanamaTelegram extends DurableObject {
       };
     }
     if (text !== "/browser resume" && text !== "/browser close") {
-      return messageJob("Use /browser, /browser resume, or /browser close.");
+      return messageJob(
+        "Use /browser open https://example.com, /browser, /browser resume, or /browser close.",
+      );
     }
     const { status } = await agent.browserControl(
       text.endsWith("resume") ? "resume" : "close",
