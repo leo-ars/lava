@@ -1,4 +1,4 @@
-# Laval
+# Lava
 
 [![Oxc](https://img.shields.io/static/v1?label=lint%2Fformat&message=Oxc&color=blue&logo=oxc&logoColor=white)](https://oxc.rs/)
 [![TypeScript](https://img.shields.io/static/v1?label=language&message=TypeScript&color=blue&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -6,7 +6,7 @@
 [![pnpm](https://img.shields.io/static/v1?label=package%20manager&message=pnpm&color=blueviolet&logo=pnpm&logoColor=white)](https://pnpm.io/)
 [![Turborepo](https://img.shields.io/static/v1?label=build&message=Turborepo&color=blueviolet&logo=turborepo&logoColor=white)](https://turborepo.dev/docs)
 
-[Laval](apps/personal-agent/README.md) is a Telegram assistant with a private conversation and browser session for each account. See the [app guide](apps/personal-agent/README.md) for commands, browser takeover, and deployment.
+[Lava](apps/personal-agent/README.md) is a Telegram assistant with a private conversation and browser session for each account. See the [app guide](apps/personal-agent/README.md) for commands, browser takeover, and deployment.
 
 The repository is adapted from the [monorepo starter](https://github.com/louisbrulenaudet/monorepo-template). It retains two reference apps: [`worker-api`](apps/worker-api/README.md), a Hono HTTP gateway, and [`front-app`](apps/front-app/README.md), a React SPA that calls it over HTTP.
 

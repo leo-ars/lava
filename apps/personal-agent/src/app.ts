@@ -72,6 +72,12 @@ app.use("*", async (c, next) => {
     return c.body(null, 404);
   }
   await next();
+  if (isWebhook || c.req.path === "/api/health") {
+    console.info({
+      operation: isWebhook ? "telegram_webhook" : "health",
+      status: c.res.status,
+    });
+  }
   return c.res;
 });
 
@@ -130,9 +136,9 @@ app.get(browserControlPath, (c) => {
       <html lang="en">
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>Laval Browser Control</title>
+        <title>Lava Browser Control</title>
         <main>
-          <h1>Laval Browser Control</h1>
+          <h1>Lava Browser Control</h1>
           <p id="notice">
             Send <code>/browser</code> in Telegram for a fresh takeover link.
           </p>

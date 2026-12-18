@@ -1,6 +1,6 @@
 {
   "name": "personal-agent",
-  "description": "Laval, a Telegram assistant on Cloudflare Workers.",
+  "description": "Lava, a Telegram assistant on Cloudflare Workers.",
   "version": "0.0.0",
   "dependencies": {
     "@flue/runtime": "catalog:",

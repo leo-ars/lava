@@ -164,3 +164,11 @@ export function telegramTextChunks(text: string) {
   }
   return chunks;
 }
+
+export function telegramReplyText(text: string) {
+  return text.replace(
+    /```[\s\S]*?```|`[^`\r\n]*`|(?<![\\*])(\*{2,3})(?![\s*])([^\r\n]*?\S)\1(?!\*)/gu,
+    (match, _marker: string | undefined, content: string | undefined) =>
+      content ?? match,
+  );
+}

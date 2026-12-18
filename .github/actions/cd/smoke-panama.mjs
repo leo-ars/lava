@@ -20,15 +20,13 @@ if (
   home.status !== 302 ||
   home.headers.get("location") !== "https://t.me/lava_telegram_bot"
 ) {
-  throw new Error(`Laval did not redirect to Telegram (${home.status}).`);
+  throw new Error(`Lava did not redirect to Telegram (${home.status}).`);
 }
 if (
   browser.status !== 200 ||
   browser.headers.get("cache-control") !== "no-store"
 ) {
-  throw new Error(
-    `Laval Browser Control is not available (${browser.status}).`,
-  );
+  throw new Error(`Lava Browser Control is not available (${browser.status}).`);
 }
 const location = new URL(pairing.headers.get("location") ?? "", origin);
 if (
@@ -38,8 +36,8 @@ if (
   (location.origin !== origin.origin &&
     !location.hostname.endsWith(".cloudflareaccess.com"))
 ) {
-  throw new Error(`Laval pairing did not require Access (${pairing.status}).`);
+  throw new Error(`Lava pairing did not require Access (${pairing.status}).`);
 }
 console.log(
-  "Laval redirects to Telegram, serves Browser Control, and protects pairing.",
+  "Lava redirects to Telegram, serves Browser Control, and protects pairing.",
 );

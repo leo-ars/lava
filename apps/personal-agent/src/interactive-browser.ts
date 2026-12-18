@@ -203,7 +203,7 @@ export class InteractiveBrowser {
         return {
           status: "browser_limit",
           message:
-            "Laval has reached its shared browser session limit for today. Try again after midnight UTC.",
+            "Lava has reached its shared browser session limit for today. Try again after midnight UTC.",
         };
       }
       signal?.throwIfAborted();

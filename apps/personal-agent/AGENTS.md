@@ -1,6 +1,6 @@
 # Personal agent
 
-- Laval chat runs only in Telegram. `src/app.ts` owns the webhook, browser handoff, and Access-protected owner pairing endpoints. Derive the conversation from the verified Telegram sender or Access subject. Do not expose chat, export, erasure, or memory as web endpoints.
+- Lava chat runs only in Telegram. `src/app.ts` owns the webhook, browser handoff, and Access-protected owner pairing endpoints. Derive the conversation from the verified Telegram sender or Access subject. Do not expose chat, export, erasure, or memory as web endpoints.
 - Keep Flue's durable class name stable. Use its public APIs for the transcript and keep product data separate from framework tables. Use the SDK's `destroy()` for erasure.
 - Chat history stays in the user's agent SQLite storage until they erase it. Erasure and export are scoped to the authenticated conversation. Never send transcripts, prompts, or credentials to telemetry.
 - Saved notes live in application-owned SQLite tables in the same Durable Object. Only explicit owner chat commands change them. The owner can remove a note, or erase the conversation to remove notes and chat together from active storage.

@@ -111,7 +111,7 @@ test("reports a browser failure without logging the URL or provider error", asyn
       reference: expect.any(String),
     });
     expect(log).toHaveBeenCalledExactlyOnceWith(
-      new Error("Laval browser failure"),
+      new Error("Lava browser failure"),
       { reference: expect.any(String) },
     );
   } finally {

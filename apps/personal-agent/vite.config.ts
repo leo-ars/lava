@@ -6,15 +6,15 @@ export default defineConfig(({ command, mode }) => {
   const agent = flue();
   const configureWorker = flueWorkerConfig();
   const publicBot = mode === "public-telegram";
-  const browserOrigin = process.env["LAVAL_BROWSER_CONTROL_ORIGIN"];
-  const webhookOrigin = process.env["LAVAL_TELEGRAM_WEBHOOK_ORIGIN"];
-  const storeId = process.env["LAVAL_TELEGRAM_STORE_ID"];
+  const browserOrigin = process.env["LAVA_BROWSER_CONTROL_ORIGIN"];
+  const webhookOrigin = process.env["LAVA_TELEGRAM_WEBHOOK_ORIGIN"];
+  const storeId = process.env["LAVA_TELEGRAM_STORE_ID"];
   if (
     browserOrigin &&
     (!browserOrigin.startsWith("https://") ||
       URL.parse(browserOrigin)?.origin !== browserOrigin)
   ) {
-    throw new Error("LAVAL_BROWSER_CONTROL_ORIGIN must be an HTTPS origin.");
+    throw new Error("LAVA_BROWSER_CONTROL_ORIGIN must be an HTTPS origin.");
   }
 
   return {
@@ -23,6 +23,32 @@ export default defineConfig(({ command, mode }) => {
     envDir: process.env["SKIP_ENV_FILES"] ? false : import.meta.dirname,
     plugins: [
       agent,
+      {
+        name: "lava-flue-log-privacy",
+        apply: "build",
+        transform(_code, id, { magicString }) {
+          if (!id.includes("/node_modules/@flue/runtime/dist/")) {
+            return null;
+          }
+          if (!magicString) {
+            this.error("Lava's Flue log filter requires build source mapping.");
+          }
+          // Flue logs can contain provider errors, request data, and conversation IDs.
+          // Keep the severity and error stack without forwarding the arguments.
+          magicString.prepend(`
+const console = {
+  error: () => globalThis.console.error(new Error("Flue runtime error")),
+  warn: () => globalThis.console.warn("Flue runtime warning"),
+  info: () => globalThis.console.info("Flue runtime info"),
+  log: () => globalThis.console.log("Flue runtime log"),
+  debug: () => globalThis.console.debug("Flue runtime debug"),
+};`);
+          return {
+            code: magicString.toString(),
+            map: magicString.generateMap({ source: id, hires: true }),
+          };
+        },
+      },
       cloudflare({
         configPath: publicBot ? "wrangler.public.jsonc" : "wrangler.jsonc",
         viteEnvironment: { name: "personal_agent" },
@@ -49,7 +75,7 @@ export default defineConfig(({ command, mode }) => {
               webhook.origin !== webhookOrigin
             ) {
               throw new Error(
-                "LAVAL_TELEGRAM_WEBHOOK_ORIGIN must be an HTTPS origin.",
+                "LAVA_TELEGRAM_WEBHOOK_ORIGIN must be an HTTPS origin.",
               );
             }
             config.vars["TELEGRAM_WEBHOOK_ORIGIN"] = webhook.origin;
