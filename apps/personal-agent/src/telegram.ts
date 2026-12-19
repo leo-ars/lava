@@ -2,6 +2,7 @@ import { readSubmissionReply } from "@flue/sdk";
 import { DurableObject } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { PanelAction } from "./panel.ts";
 import {
   conversationClient,
   type ConversationObject,
@@ -12,6 +13,14 @@ import {
 } from "./agents/chat-command.ts";
 import { alarmInput, alarmMessages, parseAlarmTime } from "./alarms.ts";
 import { browserHandoffLink, browserTicketSeconds } from "./browser-handoff.ts";
+import {
+  keyboard,
+  reviewActions,
+  routineActions,
+  resolveButton,
+  type Actions,
+  type Receipt,
+} from "./buttons.ts";
 import {
   currentAlarms,
   exportConversation,
@@ -54,6 +63,7 @@ const telegramHelp = [
   [
     "/browser open https://example.com — open a page directly",
     "/browser — take over the browser to sign in",
+    "/panel — Mon espace · /missions — Suivis récurrents",
     "/memory — see saved notes",
     "/alarms — see alarms",
     "/export — download your data",
@@ -89,7 +99,16 @@ type Payload =
     }
   | { kind: "input"; text: string; idempotencyKey: string; receivedAt?: number }
   | { kind: "reply"; submissionId: string; task?: boolean }
-  | { kind: "message"; text: string; part: number; browserControlUrl?: string }
+  | {
+      kind: "message";
+      text: string;
+      part: number;
+      browserControlUrl?: string;
+      actions?: Actions;
+      silent?: boolean;
+      panel?: boolean;
+      validUntil?: number;
+    }
   | { kind: "export" };
 type Job = {
   version: string;
@@ -108,6 +127,24 @@ function messageJob(text: string, browserControlUrl?: string): NextJob {
       text,
       part: 0,
       ...(browserControlUrl ? { browserControlUrl } : {}),
+    },
+  };
+}
+
+function choices(
+  text: string,
+  actions: Actions = [],
+  validUntil = Date.now() + 15 * minute,
+): NextJob {
+  return {
+    due: Date.now(),
+    payload: {
+      kind: "message",
+      part: 0,
+      text,
+      actions,
+      panel: true,
+      validUntil,
     },
   };
 }
@@ -146,6 +183,46 @@ export class PanamaTelegram extends DurableObject {
     };
   }
 
+  isLinkedUser(userId: number) {
+    return this.#link()?.chatId === userId;
+  }
+  async panel(userId: number, action: PanelAction) {
+    const link = this.#link();
+    if (!link || link.chatId !== userId || this.#resetting) {
+      return null;
+    }
+    const result = await this.env.FLUE_ASSISTANT_AGENT.getByName(
+      link.conversationId,
+    ).panel(action);
+    return this.#acceptsLink(link) ? result : null;
+  }
+
+  async enableButtons() {
+    const kv = this.ctx.storage.kv;
+    if (publicTelegram || kv.get("buttons-v1") || !telegramEnabled(this.env)) {
+      return;
+    }
+    const url = this.env.TELEGRAM_WEBHOOK_ORIGIN + telegramWebhookPath;
+    const info = webhookInfo
+      .extend({ allowed_updates: z.array(z.string()).optional() })
+      .parse(await telegramCall(this.env, "getWebhookInfo"));
+    if (info.url !== url) {
+      return;
+    }
+    if (
+      info.allowed_updates?.length &&
+      !info.allowed_updates.includes("callback_query")
+    ) {
+      await telegramCall(this.env, "setWebhook", {
+        url,
+        secret_token: this.env.TELEGRAM_WEBHOOK_SECRET,
+        allowed_updates: [...info.allowed_updates, "callback_query"],
+        max_connections: 1,
+      });
+    }
+    kv.put("buttons-v1", true);
+  }
+
   async prepareLink(conversationId: string, origin: string) {
     const profile = botProfile.parse(await telegramCall(this.env, "getMe"));
     const current = webhookInfo.parse(
@@ -164,7 +241,7 @@ export class PanamaTelegram extends DurableObject {
     await telegramCall(this.env, "setWebhook", {
       url: webhook,
       secret_token: this.env.TELEGRAM_WEBHOOK_SECRET,
-      allowed_updates: ["message"],
+      allowed_updates: ["message", "callback_query"],
       max_connections: 1,
     });
     const code = crypto.randomUUID();
@@ -190,6 +267,9 @@ export class PanamaTelegram extends DurableObject {
     }
     kv.delete("pairing");
     kv.delete("erase");
+    for (const [k] of kv.list({ prefix: "button:" })) {
+      kv.delete(k);
+    }
     kv.delete("delivery-failed");
     this.#delivery?.abort();
   }
@@ -233,7 +313,7 @@ export class PanamaTelegram extends DurableObject {
       !publicTelegram && telegramPairingStart.exec(message.text ?? "")?.[1];
     const hash = code && createHash("sha256").update(code).digest("hex");
     const pairing = this.ctx.storage.kv.get<Pairing>("pairing");
-    let link = this.#link();
+    const link = this.#link();
     if (
       !publicTelegram &&
       !code &&
@@ -276,14 +356,57 @@ export class PanamaTelegram extends DurableObject {
     ) {
       throw new Error("Lava Telegram inbox is full.");
     }
+    this.#admit(
+      update,
+      receipt,
+      now,
+      link,
+      conversationId,
+      canPair ? pairing : undefined,
+    );
+    return true;
+  }
+  #admit(
+    update: TelegramUpdate,
+    receipt: string,
+    now: number,
+    link: Link | undefined,
+    conversationId: string | null,
+    pairing: Pairing | undefined,
+  ) {
+    const { kv } = this.ctx.storage;
+    const { message, update_id: id } = update;
+    const bot = this.env.TELEGRAM_BOT_USERNAME;
     this.ctx.storage.transactionSync(() => {
       if (kv.get(receipt)) {
         return;
       }
+      if (update.action) {
+        const { token, index, messageId } = update.action;
+        const key = "button:" + token;
+        const command =
+          link &&
+          resolveButton(
+            kv.get<Receipt>(key),
+            index,
+            messageId,
+            link.version,
+            now,
+          );
+        if (!command || !link) {
+          return;
+        }
+        kv.delete(key);
+        message.text = command;
+      }
       const privacyCommand = /^\/(?:export|erase)(?: |$)/u.test(
         message.text ?? "",
       );
-      if (conversationId && !this.#reservePublicMessage(privacyCommand, now)) {
+      if (
+        !update.action &&
+        conversationId &&
+        !this.#reservePublicMessage(privacyCommand, now)
+      ) {
         return;
       }
       kv.put(receipt, now + 2 * day);
@@ -296,7 +419,7 @@ export class PanamaTelegram extends DurableObject {
         };
         kv.put("link", link);
       }
-      if (canPair) {
+      if (pairing) {
         this.#linkOwner(pairing, update, now);
       } else if (link) {
         this.#putJob(`update:${bot}:${id}`, link, {
@@ -308,7 +431,6 @@ export class PanamaTelegram extends DurableObject {
         });
       }
     });
-    return true;
   }
 
   #linkOwner(
@@ -353,7 +475,7 @@ export class PanamaTelegram extends DurableObject {
   async enqueueAlarm(
     conversationId: string,
     id: string,
-    payload: { text: string } | { submissionId: string },
+    payload: { text: string; silent?: boolean } | { submissionId: string },
   ) {
     const link = this.#link();
     if (
@@ -377,7 +499,21 @@ export class PanamaTelegram extends DurableObject {
         key,
         link,
         "text" in payload
-          ? { kind: "message", text: `Reminder: ${payload.text}`, part: 0 }
+          ? {
+              kind: "message",
+              text: `⏰ ${payload.text}`,
+              silent: payload.silent ?? false,
+              part: 0,
+              panel: true,
+              actions: id.includes(":")
+                ? routineActions(id.split(":")[0] ?? "", false)
+                : [
+                    [
+                      { label: "✅ Terminé", command: "/done" },
+                      { label: "💤 +15 min", command: "/snooze " + id },
+                    ],
+                  ],
+            }
           : { kind: "reply", submissionId: payload.submissionId, task: true },
       );
     });
@@ -410,6 +546,11 @@ export class PanamaTelegram extends DurableObject {
     for (const [key, expires] of kv.list<number>({ prefix: "seen:" })) {
       if (expires <= now) {
         kv.delete(key);
+      }
+    }
+    for (const [k, v] of kv.list<Receipt>({ prefix: "button:" })) {
+      if (v.expires <= now) {
+        kv.delete(k);
       }
     }
     const pairing = kv.get<Pairing>("pairing");
@@ -565,13 +706,26 @@ export class PanamaTelegram extends DurableObject {
       const chunks = telegramTextChunks(payload.text);
       const text = chunks[payload.part];
       if (text) {
-        await telegramCall(
+        const token = crypto.randomUUID();
+        const show = payload.panel && payload.part === chunks.length - 1;
+        const sent = await telegramCall(
           this.env,
           "sendMessage",
           {
             chat_id: link.chatId,
             text,
             disable_web_page_preview: true,
+            disable_notification: payload.silent ?? false,
+            ...(show
+              ? {
+                  reply_markup: keyboard(
+                    payload.actions ?? [],
+                    token,
+                    this.env.BROWSER_CONTROL_ORIGIN,
+                  ),
+                  protect_content: true,
+                }
+              : {}),
             ...(payload.browserControlUrl && payload.part === 0
               ? {
                   protect_content: true,
@@ -590,6 +744,17 @@ export class PanamaTelegram extends DurableObject {
           },
           signal,
         );
+        if (show && payload.actions?.length && this.#acceptsLink(link)) {
+          const messageId = z
+            .object({ message_id: z.number().int() })
+            .parse(sent).message_id;
+          kv.put("button:" + token, {
+            actions: payload.actions,
+            version: link.version,
+            expires: payload.validUntil ?? Date.now() + 15 * minute,
+            messageId,
+          } satisfies Receipt);
+        }
       }
       if (payload.part + 1 < chunks.length) {
         return {
@@ -639,38 +804,142 @@ export class PanamaTelegram extends DurableObject {
       },
       id,
     );
-    return messageJob(
+    const approval = /\/confirm-(browser|form)\s+([0-9a-f-]{36})/iu.exec(
+      reply.text,
+    );
+    const kind = approval?.[1],
+      code = approval?.[2];
+    if (!payload.task && kind && code) {
+      const draft = await this.env.FLUE_ASSISTANT_AGENT.getByName(
+        link.conversationId,
+      ).reviewDraft(kind, code, false);
+      if (draft) {
+        const context = telegramReplyText(reply.text)
+          .replace(approval[0], "")
+          .trim();
+        return choices(
+          context +
+            "\n\n🔎 Action à valider\n" +
+            draft.review +
+            "\n\nAucune action avant confirmation.",
+          reviewActions(kind, code),
+          draft.expires,
+        );
+      }
+    }
+    return choices(
       `${payload.task ? "Scheduled task:\n" : ""}${telegramReplyText(reply.text) || "Lava finished without a visible reply."}`,
     );
   }
 
-  async #runCommand(
-    key: string,
+  async #menu(
     payload: Extract<Payload, { kind: "input" }>,
     link: Link,
-    signal: AbortSignal,
-  ): Promise<NextJob> {
-    const { kv } = this.ctx.storage;
-    const client = conversationClient(this.env, link.conversationId);
-    const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
+    agent: DurableObjectStub<ConversationObject>,
+  ) {
     const { text } = payload;
+    const discard = /^\/(discard|edit)-(form|browser) ([a-f0-9-]{36})$/u.exec(
+      text,
+    );
+    if (discard?.[2] && discard[3]) {
+      const removed = await agent.reviewDraft(discard[2], discard[3], true);
+      return messageJob(
+        !removed
+          ? "Action expirée ou déjà traitée."
+          : discard[1] === "edit"
+            ? "Brouillon annulé. Indique les changements souhaités pour en préparer un nouveau."
+            : "Action annulée.",
+      );
+    }
+    if (text === "/done") {
+      return messageJob("✅ Rappel terminé.");
+    }
+    if (text.startsWith("/snooze ")) {
+      const previous = (await agent.alarms(50)).recent.find(
+        (a) => a.id === text.slice(8) && a.outcome === "reminded",
+      );
+      if (!previous) {
+        return messageJob("Rappel introuvable.");
+      }
+      const result = await agent.createAlarm({
+        kind: "reminder",
+        text: previous.text,
+        id: payload.idempotencyKey,
+        dueAt: Date.now() + 900000,
+      });
+      return messageJob(
+        result === "scheduled"
+          ? "⏰ Reporté de 15 minutes."
+          : "Report impossible.",
+      );
+    }
+    if (text === "/panel") {
+      return choices(
+        "🔥 Mon espace Lava · Mémoire, rappels, missions et coffre-fort",
+      );
+    }
+    if (text === "/missions") {
+      const items = (await agent.exportRecords()).routines;
+      return choices(
+        items
+          .map(
+            (r, i) =>
+              `${i + 1}. ${r.text} · ${r.paused ? "Pause" : new Date(r.next).toISOString()}`,
+          )
+          .join("\n") || "Aucune mission.",
+        items.slice(0, 8).map((r, i) =>
+          (routineActions(r.id, r.paused)[0] ?? []).map((b) => ({
+            command: b.command,
+            label: i + 1 + " · " + b.label,
+          })),
+        ),
+      );
+    }
+    const mission = /^\/routine (stop|pause|resume) ([0-9a-f-]{36})$/u.exec(
+      text,
+    );
+    if (mission?.[2]) {
+      return choices(
+        await agent.changeRoutine(
+          mission[2],
+          mission[1] === "stop"
+            ? "stop"
+            : mission[1] === "pause"
+              ? "pause"
+              : "resume",
+        ),
+      );
+    }
     if (text === "/help" || text === "/start") {
-      return messageJob(telegramHelp);
+      return choices(telegramHelp, [
+        [
+          { label: "🧠 Mémoire", command: "/memory" },
+          { label: "⏰ Alarmes", command: "/alarms" },
+          { label: "Missions", command: "/missions" },
+        ],
+      ]);
     }
     if (/^\/browser(?:\s|$)/u.test(text)) {
       return this.#browserCommand(text, agent, link.conversationId);
     }
+    return undefined;
+  }
+  async #lists(
+    text: string,
+    agent: DurableObjectStub<ConversationObject>,
+    client: ReturnType<typeof conversationClient>,
+    timeout: AbortSignal,
+  ) {
     if (text === "/memory") {
       const notes = await agent.savedMemory();
-      return messageJob(
+      return choices(
         notes.map(({ label, note }) => `${label}: ${note}`).join("\n") ||
           "No saved notes.",
       );
     }
     if (text === "/alarms") {
       const { upcoming, recent } = await currentAlarms(agent, client, timeout);
-      return messageJob(
+      return choices(
         [
           "Upcoming alarms",
           ...upcoming.map(
@@ -684,6 +953,12 @@ export class PanamaTelegram extends DurableObject {
               : `${outcome}: ${label}`,
           ),
         ].join("\n"),
+        upcoming.slice(0, 8).map((a) => [
+          {
+            label: "Annuler · " + a.text.slice(0, 30),
+            command: "/cancel " + a.id,
+          },
+        ]),
       );
     }
     if (text.startsWith("/cancel ")) {
@@ -693,6 +968,25 @@ export class PanamaTelegram extends DurableObject {
           ? "Alarm canceled."
           : "That alarm is no longer available to cancel.",
       );
+    }
+    return undefined;
+  }
+  async #runCommand(
+    key: string,
+    payload: Extract<Payload, { kind: "input" }>,
+    link: Link,
+    signal: AbortSignal,
+  ): Promise<NextJob> {
+    const { kv } = this.ctx.storage;
+    const client = conversationClient(this.env, link.conversationId);
+    const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
+    const { text } = payload;
+    const menu =
+      (await this.#menu(payload, link, agent)) ??
+      (await this.#lists(text, agent, client, timeout));
+    if (menu) {
+      return menu;
     }
     if (text === "/export") {
       return messageJob(
@@ -875,6 +1169,9 @@ export class PanamaTelegram extends DurableObject {
           if (other !== key) {
             kv.delete(other);
           }
+        }
+        for (const [k] of kv.list({ prefix: "button:" })) {
+          kv.delete(k);
         }
         kv.delete("delivery-failed");
         kv.put("link", { ...link, linkedAt: Date.now() });

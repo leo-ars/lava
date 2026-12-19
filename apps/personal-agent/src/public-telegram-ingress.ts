@@ -7,7 +7,17 @@ import {
   type TelegramUpdate,
 } from "./telegram-api.ts";
 
+import type { PanelAction } from "./panel.ts";
 export class PublicTelegramIngress extends WorkerEntrypoint {
+  async panel(userId: number, action: PanelAction) {
+    if (!publicTelegram) {
+      return null;
+    }
+    return telegramBridge(this.env, telegramConversationId(userId)).panel(
+      userId,
+      action,
+    );
+  }
   browserHandoff(conversationId: string, ticket: string) {
     if (!publicTelegram) {
       return { status: "unavailable" };

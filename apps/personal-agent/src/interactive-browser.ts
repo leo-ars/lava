@@ -314,7 +314,26 @@ export class InteractiveBrowser {
       }
       signal?.throwIfAborted();
       const code = crypto.randomUUID();
+      const proposed = fields.map(({ index, value }) => ({
+        field: controls.get(index)?.label ?? `Champ ${index}`,
+        value,
+      }));
+      const review = [
+        page.url,
+        ...proposed.map(({ field, value }) => JSON.stringify([field, value])),
+        button
+          ? "Clic : " +
+            (button.label || "bouton " + click) +
+            " " +
+            (button.destination ?? "")
+          : "Remplissage uniquement",
+      ].join("\n");
+      if (review.length > 3400) {
+        return { status: "review_too_long" };
+      }
       this.#put(draftKey, {
+        review,
+        created: Date.now(),
         code,
         expires: Date.now() + 5 * minutes,
         expected,
@@ -328,10 +347,7 @@ export class InteractiveBrowser {
         click: button
           ? { label: button.label, destination: button.destination }
           : undefined,
-        fields: fields.map(({ index, value }) => {
-          const label = controls.get(index)?.label;
-          return { field: label ?? `Field ${index}`, value };
-        }),
+        fields: proposed,
         approval: `/confirm-browser ${code}`,
         expiresInMinutes: 5,
       };

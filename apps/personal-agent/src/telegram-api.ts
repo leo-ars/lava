@@ -65,6 +65,13 @@ export type VoiceNote = z.infer<typeof voiceNote>;
 
 export const telegramUpdate = z.object({
   update_id: z.number().int().nonnegative(),
+  action: z
+    .object({
+      token: z.uuid(),
+      index: z.number().int().nonnegative(),
+      messageId: z.number().int().positive(),
+    })
+    .optional(),
   message: z
     .object({
       message_id: z.number().int().positive().optional(),
@@ -101,7 +108,12 @@ export class TelegramApiError extends Error {
 }
 
 type TelegramInlineKeyboard = {
-  inline_keyboard: { text: string; url: string }[][];
+  inline_keyboard: {
+    text: string;
+    url?: string;
+    callback_data?: string;
+    web_app?: { url: string };
+  }[][];
 };
 
 export async function telegramToken(env: Cloudflare.Env) {
@@ -115,6 +127,7 @@ export async function telegramToken(env: Cloudflare.Env) {
 export async function telegramCall(
   env: Cloudflare.Env,
   method:
+    | "answerCallbackQuery"
     | "getFile"
     | "getMe"
     | "getWebhookInfo"

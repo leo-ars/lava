@@ -56,7 +56,7 @@ export function registerBrowserTools(
               value: v.pipe(v.string(), v.maxLength(400)),
             }),
           ),
-          v.maxLength(5),
+          v.maxLength(30),
         ),
         [],
       ),

@@ -37,7 +37,7 @@ export function registerWorklist(
       "Pass elapsed delays directly, for example in 20m or in 2h. For clock times, use an ISO timestamp with the established time zone's offset for that date; ask if the time, zone, or target is unclear. Confirm the actual saved time only after success.",
       "Read the worklist before changing an existing item. Use its exact ID and ask if several items match. A queued task is awaiting a result. If a settled task has a recorded result, use it to explain the outcome or blocker.",
       publicTelegram
-        ? "You can schedule reminders only. You can track unscheduled todos but cannot schedule AI work."
+        ? "You can schedule reminders and bounded public page watches. You can track unscheduled todos but cannot schedule AI work."
         : "Schedule tasks you can do in chat, including public research the owner requests. Scheduled work cannot access accounts or take external actions.",
     ].join(" "),
   );

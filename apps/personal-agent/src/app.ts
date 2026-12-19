@@ -5,16 +5,22 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { html } from "hono/html";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { verifyOwner } from "./auth.ts";
 import { browserControlPath, readBrowserHandoff } from "./browser-handoff.ts";
+import { callbackUpdate } from "./buttons.ts";
 import { reportIssue } from "./issues.ts";
 import { assistantModelId } from "./model.ts";
+import panelHtml from "./panel.html?raw";
+import { panelAction, telegramUser } from "./panel.ts";
 import {
   publicModelBinding,
   publicOutputLimit,
 } from "./public-model-budget.ts";
 import {
   publicTelegram,
+  telegramToken,
+  telegramCall,
   telegramBridge,
   telegramEnabled,
   telegramOrigin,
@@ -23,6 +29,13 @@ import {
   verifyTelegram,
 } from "./telegram-api.ts";
 
+async function background(task: Promise<unknown>) {
+  try {
+    await task;
+  } catch {
+    reportIssue("telegram");
+  }
+}
 const telegramPath = "/api/telegram";
 const app = new Hono<{
   Bindings: Cloudflare.Env;
@@ -97,13 +110,46 @@ app.post(
   },
   bodyLimit({ maxSize: 64_000 }),
   async (c) => {
+    const body: unknown = await c.req.json().catch(() => null);
+    const cb = callbackUpdate.safeParse(body);
+    const click = cb.success ? cb.data.callback_query : undefined;
+    const [, index, token] = click?.data.split(":") ?? [];
     const update = telegramUpdate.safeParse(
-      await c.req.json().catch(() => null),
+      cb.success && click
+        ? {
+            update_id: cb.data.update_id,
+            action: {
+              token,
+              index: Number(index),
+              messageId: click.message.message_id,
+            },
+            message: {
+              date: Math.floor(Date.now() / 1000),
+              from: click.from,
+              chat: click.message.chat,
+              text: "/button",
+            },
+          }
+        : body,
     );
+    if (click) {
+      c.executionCtx.waitUntil(
+        background(
+          telegramCall(c.env, "answerCallbackQuery", {
+            callback_query_id: click.id,
+          }),
+        ),
+      );
+    }
     if (
       update.success &&
       update.data.message.chat.id === update.data.message.from.id
     ) {
+      if (!click) {
+        c.executionCtx.waitUntil(
+          background(telegramBridge(c.env).enableButtons()),
+        );
+      }
       const handled = await telegramBridge(c.env).accept(update.data);
       if (!handled) {
         await c.env.PUBLIC_TELEGRAM.accept(update.data);
@@ -125,7 +171,43 @@ app.use(browserControlPath, async (c, next) => {
   return c.res;
 });
 
+app.post(browserControlPath, bodyLimit({ maxSize: 16000 }), async (c, next) => {
+  if (c.req.query("panel") !== "1") {
+    await next();
+    return c.res;
+  }
+  if (!c.req.header("content-type")?.startsWith("application/json")) {
+    return c.body(null, 415);
+  }
+  const request = z
+    .object({ auth: z.string().max(6000), action: panelAction })
+    .safeParse(await c.req.json().catch(() => null));
+  if (!request.success) {
+    return c.body(null, 400);
+  }
+  const user = telegramUser(request.data.auth, await telegramToken(c.env));
+  if (!user) {
+    return c.body(null, 403);
+  }
+  const owner = telegramBridge(c.env);
+  const result = (await owner.isLinkedUser(user))
+    ? await owner.panel(user, request.data.action)
+    : await c.env.PUBLIC_TELEGRAM.panel(user, request.data.action);
+  if (!result) {
+    return c.body(null, 409);
+  }
+  return c.body(result, 200, { "Content-Type": "application/json" });
+});
 app.get(browserControlPath, (c) => {
+  if (c.req.query("panel") === "1") {
+    const nonce = crypto.randomUUID();
+    c.header(
+      "Content-Security-Policy",
+      `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://webk.telegram.org https://webz.telegram.org`,
+    );
+    c.header("X-Frame-Options", undefined);
+    return c.html(panelHtml.replaceAll("LAVA_NONCE", nonce));
+  }
   const nonce = crypto.randomUUID();
   c.header(
     "Content-Security-Policy",

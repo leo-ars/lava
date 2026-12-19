@@ -4,18 +4,26 @@ Lava is a Telegram assistant. Open [@lava_telegram_bot](https://t.me/lava_telegr
 
 ## Chat commands
 
-Send a Telegram voice note (Ogg/Opus, up to 2 minutes and 4 MiB) for a text reply. Lava transcribes it with Workers AI Whisper and keeps the transcript in chat history. Lava does not save the audio. Telegram retains the original. Type slash commands and confirmations. Each guest transcription uses one shared model call.
+Send a Telegram voice note (Ogg/Opus, up to 2 minutes and 4 MiB) for a text reply. Lava transcribes it with Workers AI Whisper and keeps the transcript in chat history. Lava does not save the audio. Telegram retains the original. Type slash commands or tap an approval button. Each guest transcription uses one shared model call.
 
 - Say `Remember flights: I prefer direct flights.` Use the same label to update a note. Use `/memory` to list notes and `Forget flights` to remove one.
 - Ask for a to-do or reminder in plain language. Use `/alarms` to list reminders and `/cancel` with the alarm ID to cancel one. Scheduled AI work is available to the linked owner.
-- Ask Lava to search, read a page, navigate a website, or prepare a form. Review the destination, values, and terms before sending the exact approval command. If the result is uncertain, check the site before retrying.
+- Ask Lava to search, read a page, navigate a website, or prepare a form. Review the destination, values, and terms before tapping Confirm or sending the exact approval command. If the result is uncertain, check the site before retrying.
 - Use `/export confirm` to receive the conversation, notes, to-dos, and alarms as JSON. Use `/erase` and the confirmation it returns to erase Lava data and close the browser. Telegram retains its own history.
+
+## Personal dashboard
+
+Send `/panel` in a private Telegram chat. The Mini App verifies signed Telegram launch data. Reopen it if authorization expires. Use the dashboard to edit memories, disable automatic preference capture, set the time zone for new schedules (default Europe/Paris), configure quiet notifications and enable the morning briefing.
+
+Try “Je préfère le train. Il faut que je pense à appeler le dentiste demain à 9 heures.” Check saved notes and alarms in the dashboard. For recurring checks, try “Surveille https://example.com tous les jours à 9 h et préviens-moi si la page change.” Use `/missions` to pause, resume or stop checks. Public pages must work without sign-in or query parameters. Checks consume shared guest quotas. A price alert requires one unambiguous price.
+
+The optional vault encrypts logins locally using AES-GCM with a key derived from your passphrase. Only ciphertext and associated metadata go to account storage. Keep the passphrase safe. Lava cannot recover it or sign in automatically. Copy credentials only on a trusted device and clear the clipboard after use. Never send secrets via chat. Enter payment details directly on the merchant site. The vault is excluded from chat exports.
 
 ## Browser takeover
 
 Ask Lava to open the site or send `/browser open https://example.com` for a direct status and field count from Chromium. To take control, send `/browser`. Open the one-time link within two minutes and select **Take over browser**. Lava opens Cloudflare Live View. Enter credentials only on the destination site in Live View. Close the tab afterward and send `/browser resume` in Telegram. Use `/browser close` to end the session.
 
-There is no web chat or Telegram Login registration. The temporary page only redeems a browser takeover link. The link grants access to the current browser session, so keep it private. Browser sessions expire after eight minutes idle or 15 minutes total.
+There is no web chat or Telegram Login registration. The link grants access to the current browser session, so keep it private. Browser sessions expire after eight minutes idle or 15 minutes total.
 
 ## Deployment
 

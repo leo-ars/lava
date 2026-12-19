@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Mon espace · Lava</title>
+    <style nonce="LAVA_NONCE">
+      :root {
+        color-scheme: dark;
+        --hot: #ff7954;
+        --dim: #b3afb3;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0 auto;
+        padding: 24px 18px 60px;
+        max-width: 680px;
+        background: #111014;
+        color: #fff9f6;
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header b {
+        font-size: 21px;
+        letter-spacing: -0.6px;
+      }
+      header span {
+        margin-left: auto;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      svg {
+        width: 37px;
+        height: 40px;
+      }
+      h1 {
+        font-size: 32px;
+        line-height: 1.15;
+        letter-spacing: -1.3px;
+        margin: 26px 0 15px;
+      }
+      nav {
+        display: flex;
+        overflow: auto;
+        gap: 7px;
+        scrollbar-width: none;
+        padding-bottom: 10px;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        border: 1px solid #ffffff1a;
+        color: inherit;
+        border-radius: 13px;
+        padding: 10px 13px;
+        background: #28262d;
+      }
+      button {
+        cursor: pointer;
+        white-space: nowrap;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      button.active,
+      .primary {
+        background: var(--hot);
+        color: #260f08;
+      }
+      button:hover {
+        border-color: var(--hot);
+      }
+      article {
+        border: 1px solid #37343c;
+        padding: 16px;
+        border-radius: 19px;
+        margin: 11px 0;
+        background: #1c1b20;
+        overflow-wrap: anywhere;
+        white-space: pre-line;
+      }
+      article b {
+        display: block;
+        font-size: 17px;
+        margin-bottom: 4px;
+      }
+      small,
+      p {
+        color: var(--dim);
+        display: block;
+        white-space: pre-line;
+      }
+      p {
+        margin: 5px 0 12px;
+      }
+      article button {
+        margin: 10px 6px 0 0;
+        padding: 8px 12px;
+      }
+      input,
+      select {
+        display: block;
+        width: 100%;
+        margin: 8px 0 12px;
+        font-size: 16px;
+      }
+      #notice {
+        color: #ffb299;
+      }
+      #stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      #stats button {
+        font-weight: 500;
+        white-space: normal;
+        text-align: left;
+        background: linear-gradient(135deg, #33221f, #211d22);
+        color: #ebcfc6;
+      }
+      strong {
+        display: block;
+        color: #ff906f;
+        font-size: 25px;
+      }
+      summary {
+        cursor: pointer;
+        color: var(--hot);
+        margin-top: 10px;
+      }
+      a {
+        color: var(--hot);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <svg viewBox="0 0 40 44" aria-hidden="true">
+        <path
+          fill="#ff7145"
+          d="M22 1C20 12 4 15 4 28a16 16 0 0 0 32 0c0-6-3-13-7-16 0 6-2 7-3 8C27 12 26 6 22 1Z"
+        />
+        <path
+          fill="#ffd7a3"
+          d="M21 21c-1 6-9 10-7 16 2 7 12 6 13-1 1-5-2-9-6-15Z"
+        /></svg
+      ><b>Lava</b><span id="zone"></span>
+    </header>
+    <h1>Mon espace</h1>
+    <div id="stats"></div>
+    <nav></nav>
+    <p id="notice" role="status">Connexion à Telegram…</p>
+    <main></main>
+    <script nonce="LAVA_NONCE">
+      const $ = (s) => document.querySelector(s),
+        root = $("main"),
+        notice = $("#notice");
+      const auth = new URLSearchParams(location.hash.slice(1)).get(
+        "tgWebAppData",
+      );
+      const ready = () => {
+        window.TelegramWebviewProxy?.postEvent("web_app_ready", "{}");
+        if (parent !== window)
+          parent.postMessage(
+            JSON.stringify({ eventType: "web_app_ready", eventData: {} }),
+            "https://web.telegram.org",
+          );
+      };
+      ready();
+      let state,
+        tab = "Aujourd’hui",
+        busy = false;
+      function el(tag, txt = "", where = root) {
+        const n = document.createElement(tag);
+        n.textContent = txt;
+        where.append(n);
+        return n;
+      }
+      function button(parent, label, fn) {
+        const n = el("button", label, parent);
+        n.onclick = fn;
+        return n;
+      }
+      function card(title, detail) {
+        const n = el("article");
+        el("b", title, n);
+        if (detail) el("small", detail, n);
+        return n;
+      }
+      function input(n, label, type = "text") {
+        const l = el("label", label, n);
+        const f = el("input", "", l);
+        f.type = type;
+        f.autocomplete = "off";
+        return f;
+      }
+      async function request(action = { op: "view" }) {
+        if (busy) return;
+        if (!auth) {
+          notice.textContent = "Ouvre Mon espace depuis /panel dans Telegram.";
+          return;
+        }
+        busy = true;
+        try {
+          const r = await fetch(location.pathname + "?panel=1", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auth, action }),
+            redirect: "error",
+          });
+          if (!r.ok) throw Error();
+          state = await r.json();
+          notice.textContent = "";
+          draw();
+        } catch {
+          notice.textContent =
+            "Action impossible. Rouvre Mon espace depuis Telegram et réessaie.";
+        } finally {
+          busy = false;
+        }
+      }
+      function select(name) {
+        tab = name;
+        notice.textContent = "";
+        draw();
+      }
+      const date = (ms) =>
+        new Date(ms).toLocaleString("fr-FR", {
+          timeZone: state.settings.zone || "Europe/Paris",
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      function draw() {
+        root.replaceChildren();
+        $("nav").replaceChildren();
+        $("#stats").replaceChildren();
+        const { alarms, notes, todos, routines, settings } = state;
+        $("#zone").textContent = settings.zone || "Europe/Paris";
+        for (const [name, count] of [
+          ["Rappels", alarms.upcoming.length],
+          ["Missions", routines.filter((r) => !r.paused).length],
+          ["Mémoire", notes.length],
+        ]) {
+          const b = button($("#stats"), name, () => select(name));
+          const c = el("strong", count, b);
+          b.prepend(c);
+        }
+        for (const name of [
+          "Aujourd’hui",
+          "Rappels",
+          "Missions",
+          "Mémoire",
+          "Coffre",
+          "Réglages",
+        ]) {
+          const b = button($("nav"), name, () => select(name));
+          if (name === tab) {
+            b.className = "active";
+            b.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+        }
+        if (tab === "Rappels" || tab === "Aujourd’hui") {
+          for (const a of alarms.upcoming) {
+            const n = card(a.text, date(a.dueAt));
+            button(n, "+ 15 min", () =>
+              request({ op: "move", id: a.id, at: a.dueAt + 900000 }),
+            );
+            button(n, "Annuler", () => request({ op: "cancel", id: a.id }));
+          }
+          for (const t of todos.filter((t) => t.status === "pending"))
+            button(card(t.text, "À faire"), "Terminé", () =>
+              request({ op: "todo", id: t.id }),
+            );
+          if (tab === "Aujourd’hui")
+            for (const a of alarms.recent)
+              card(
+                a.text,
+                date(a.firedAt) + " · " + (a.result?.summary || a.outcome),
+              );
+        }
+        if (tab === "Missions") {
+          for (const r of routines) {
+            const n = card(
+              r.text,
+              (r.paused ? "En pause" : "Prochain passage · " + date(r.next)) +
+                "\n" +
+                (r.url || "Rappel récurrent"),
+            );
+            for (const [label, action] of [
+              [r.paused ? "Reprendre" : "Pause", r.paused ? "resume" : "pause"],
+              ["Arrêter", "stop"],
+            ])
+              button(n, label, () =>
+                request({ op: "routine", action, id: r.id }),
+              );
+            if (r.history.length) {
+              const d = el("details", "", n);
+              el("summary", "Historique", d);
+              for (const h of r.history)
+                el("p", date(h.at) + " · " + h.result, d);
+            }
+          }
+        }
+        if (tab === "Mémoire") {
+          for (const m of notes) {
+            const item = card(m.label, m.note);
+            button(item, "Modifier", () => {
+              const f = input(item, "Note");
+              f.value = m.note;
+              button(item, "Enregistrer", () =>
+                request({ op: "edit", label: m.label, note: f.value }),
+              );
+            });
+            button(item, "Oublier", () =>
+              request({ op: "forget", label: m.label }),
+            );
+          }
+        }
+        if (tab === "Réglages") {
+          const n = card(
+            "Fuseau horaire",
+            "Pour les nouvelles programmations.",
+          );
+          const z = input(n, "Zone IANA");
+          z.value =
+            settings.zone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+          button(n, "Enregistrer", () =>
+            request({ op: "zone", value: z.value }),
+          );
+          const mute = settings.quiet === "on";
+          button(
+            card(
+              "Nuits calmes",
+              "Notifications de missions sans son entre 22 h et 8 h. Les alarmes ponctuelles restent sonores.",
+            ),
+            mute ? "Désactiver" : "Activer",
+            () => request({ op: "quiet", value: mute ? "off" : "on" }),
+          );
+          if (!routines.some((r) => r.briefing))
+            button(
+              card(
+                "Briefing quotidien",
+                "Les rappels des prochaines 24 heures et les tâches en attente.",
+              ),
+              "Activer à 8 h",
+              () => {
+                select("Missions");
+                request({ op: "briefing", hour: 8 });
+              },
+            );
+          const on = settings.memory !== "off";
+          button(
+            card("Mémoire automatique", on ? "Activée" : "Désactivée"),
+            on ? "Désactiver" : "Activer",
+            () => request({ op: "memory", value: on ? "off" : "on" }),
+          );
+        }
+        if (tab === "Coffre") vault();
+        if (!root.children.length)
+          card(
+            "Rien pour le moment",
+            tab === "Missions"
+              ? "Demande à Lava de suivre une page publique chaque matin."
+              : "Écris à Lava ou envoie-lui un vocal pour commencer.",
+          );
+      }
+      const bytes = new TextEncoder();
+      const encode = (a) => btoa(String.fromCharCode(...a));
+      async function key(pass, salt) {
+        const base = await crypto.subtle.importKey(
+          "raw",
+          bytes.encode(pass),
+          "PBKDF2",
+          false,
+          ["deriveKey"],
+        );
+        return crypto.subtle.deriveKey(
+          { name: "PBKDF2", hash: "SHA-256", iterations: 600000, salt },
+          base,
+          { name: "AES-GCM", length: 256 },
+          false,
+          ["encrypt", "decrypt"],
+        );
+      }
+      function vault() {
+        const n = card(
+          "Coffre chiffré",
+          "Une phrase secrète de 14 caractères minimum protège tes identifiants. Sans elle, aucune récupération possible. N’enregistre pas de carte bancaire. Pour payer, utilise /browser et saisis ta carte sur le site marchand.",
+        );
+        const pass = input(n, "Phrase secrète du coffre", "password");
+        const site = input(n, "Site (https://…)", "url"),
+          user = input(n, "Identifiant"),
+          pwd = input(n, "Mot de passe", "password");
+        button(n, "Chiffrer et enregistrer", async () => {
+          try {
+            const u = new URL(site.value);
+            if (
+              u.protocol !== "https:" ||
+              !user.value ||
+              !pwd.value ||
+              pass.value.length < 14 ||
+              /^(?:\d[ -]?){13,19}$/.test(user.value) ||
+              /^(?:\d[ -]?){13,19}$/.test(pwd.value)
+            )
+              throw Error();
+            const salt = crypto.getRandomValues(new Uint8Array(16)),
+              iv = crypto.getRandomValues(new Uint8Array(12)),
+              id = crypto.randomUUID();
+            const data = bytes.encode(
+              JSON.stringify([u.origin, user.value, pwd.value]),
+            );
+            const box = await crypto.subtle.encrypt(
+              { name: "AES-GCM", iv, additionalData: bytes.encode(id) },
+              await key(pass.value, salt),
+              data,
+            );
+            await request({
+              op: "vault",
+              id,
+              value: encode([...salt, ...iv, ...new Uint8Array(box)]),
+            });
+          } catch {
+            notice.textContent =
+              "Vérifie le site HTTPS, les champs et la longueur de ta phrase secrète.";
+          }
+        }).className = "primary";
+        for (const [i, v] of state.vault.entries()) {
+          const item = card("Accès " + (i + 1), "Verrouillé");
+          const reveal = button(item, "Déverrouiller", async () => {
+            try {
+              const data = Uint8Array.from(atob(v.value), (c) =>
+                c.charCodeAt(0),
+              );
+              const plain = await crypto.subtle.decrypt(
+                {
+                  name: "AES-GCM",
+                  iv: data.slice(16, 28),
+                  additionalData: bytes.encode(v.id),
+                },
+                await key(pass.value, data.slice(0, 16)),
+                data.slice(28),
+              );
+              const [host, login, secret] = JSON.parse(
+                new TextDecoder().decode(plain),
+              );
+              item.replaceChildren();
+              el("b", host, item);
+              el(
+                "small",
+                "Vérifie le domaine dans Live View avant de saisir ces identifiants. Verrouillage dans 30 secondes.",
+                item,
+              );
+              for (const [label, val] of [
+                ["Identifiant", login],
+                ["Mot de passe", secret],
+              ]) {
+                const f = input(
+                  item,
+                  label,
+                  label === "Identifiant" ? "text" : "password",
+                );
+                f.readOnly = true;
+                f.value = val;
+                button(item, "Copier · " + label, async () => {
+                  try {
+                    await navigator.clipboard.writeText(val);
+                    notice.textContent = "Copié dans le presse-papiers.";
+                  } catch {
+                    f.type = "text";
+                    f.select();
+                  }
+                });
+              }
+              button(item, "Verrouiller", draw);
+              setTimeout(() => {
+                if (item.isConnected) draw();
+              }, 30000);
+            } catch {
+              notice.textContent = "Phrase incorrecte ou contenu invalide.";
+            }
+          });
+          button(item, "Supprimer", () => {
+            if (confirm("Supprimer cet accès définitivement ?"))
+              request({ op: "remove", id: v.id });
+          });
+        }
+      }
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden && tab === "Coffre" && state) draw();
+      });
+      request();
+    </script>
+  </body>
+</html>
