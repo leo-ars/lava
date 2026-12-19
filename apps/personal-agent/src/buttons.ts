@@ -44,7 +44,7 @@ export function resolveButton(
   }
   return receipt.actions.flat()[index]?.command;
 }
-export function keyboard(rows: Actions, token: string, origin: string) {
+export function keyboard(rows: Actions, token: string, origin?: string) {
   let index = 0;
   const buttons: (
     | { text: string; callback_data: string }
@@ -55,12 +55,14 @@ export function keyboard(rows: Actions, token: string, origin: string) {
       callback_data: `lava:${index++}:${token}`,
     })),
   );
-  buttons.push([
-    {
-      text: "🔥 Mon espace",
-      web_app: { url: origin + "/browser-control?panel=1" },
-    },
-  ]);
+  if (origin) {
+    buttons.push([
+      {
+        text: "🔥 Mon espace",
+        web_app: { url: origin + "/browser-control?panel=1" },
+      },
+    ]);
+  }
   return { inline_keyboard: buttons };
 }
 export function reviewActions(kind: string, code: string): Actions {

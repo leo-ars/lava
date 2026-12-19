@@ -69,7 +69,17 @@ test("scopes Telegram actions to message, sender and link", () => {
   const actions = reviewActions("browser", r.id),
     token = crypto.randomUUID();
   const receipt = { actions, expires: 1000, messageId: 8, version: "owner" };
-  const kb = keyboard(actions, token, "https://example.com");
+  const kb = keyboard(actions, token);
+  expect(kb.inline_keyboard.flat()).toHaveLength(3);
+  expect(JSON.stringify(kb)).not.toContain("web_app");
+  expect(
+    keyboard([], token, "https://example.com").inline_keyboard.flat(),
+  ).toEqual([
+    {
+      text: "🔥 Mon espace",
+      web_app: { url: "https://example.com/browser-control?panel=1" },
+    },
+  ]);
   expect(JSON.stringify(kb)).not.toContain(r.id);
   expect(resolveButton(receipt, 0, 8, "owner", 1)).toBe(
     "/confirm-browser " + r.id,

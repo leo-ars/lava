@@ -106,7 +106,7 @@ type Payload =
       browserControlUrl?: string;
       actions?: Actions;
       silent?: boolean;
-      panel?: boolean;
+      openPanel?: true;
       validUntil?: number;
     }
   | { kind: "export" };
@@ -143,7 +143,7 @@ function choices(
       part: 0,
       text,
       actions,
-      panel: true,
+
       validUntil,
     },
   };
@@ -504,7 +504,7 @@ export class PanamaTelegram extends DurableObject {
               text: `⏰ ${payload.text}`,
               silent: payload.silent ?? false,
               part: 0,
-              panel: true,
+
               actions: id.includes(":")
                 ? routineActions(id.split(":")[0] ?? "", false)
                 : [
@@ -707,7 +707,12 @@ export class PanamaTelegram extends DurableObject {
       const text = chunks[payload.part];
       if (text) {
         const token = crypto.randomUUID();
-        const show = payload.panel && payload.part === chunks.length - 1;
+        const origin = payload.openPanel
+          ? this.env.BROWSER_CONTROL_ORIGIN
+          : undefined;
+        const show =
+          (payload.openPanel ?? Boolean(payload.actions?.length)) &&
+          payload.part === chunks.length - 1;
         const sent = await telegramCall(
           this.env,
           "sendMessage",
@@ -718,11 +723,7 @@ export class PanamaTelegram extends DurableObject {
             disable_notification: payload.silent ?? false,
             ...(show
               ? {
-                  reply_markup: keyboard(
-                    payload.actions ?? [],
-                    token,
-                    this.env.BROWSER_CONTROL_ORIGIN,
-                  ),
+                  reply_markup: keyboard(payload.actions ?? [], token, origin),
                   protect_content: true,
                 }
               : {}),
@@ -874,9 +875,15 @@ export class PanamaTelegram extends DurableObject {
       );
     }
     if (text === "/panel") {
-      return choices(
-        "🔥 Mon espace Lava · Mémoire, rappels, missions et coffre-fort",
-      );
+      return {
+        due: Date.now(),
+        payload: {
+          kind: "message" as const,
+          part: 0,
+          openPanel: true as const,
+          text: "🔥 Mon espace Lava · Mémoire, rappels, missions et coffre-fort",
+        },
+      };
     }
     if (text === "/missions") {
       const items = (await agent.exportRecords()).routines;
