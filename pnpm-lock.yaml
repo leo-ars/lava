@@ -159,6 +159,9 @@ catalogs:
     oxlint-tsgolint:
       specifier: ^7.0.2005
       version: 7.0.2005
+    postal-mime:
+      specifier: 4.2.1
+      version: 4.2.1
     react:
       specifier: ^19.3.1
       version: 19.3.1
@@ -440,6 +443,9 @@ importers:
       jose:
         specifier: 'catalog:'
         version: 6.2.13
+      postal-mime:
+        specifier: 'catalog:'
+        version: 4.2.1
       valibot:
         specifier: 'catalog:'
         version: 1.5.0(typescript@7.0.2)
@@ -6633,6 +6639,10 @@ packages:
   pngjs@7.0.0:
     resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
     engines: {node: '>=14.19.0'}
+
+  postal-mime@4.2.1:
+    resolution: {integrity: sha512-uFQnu6TPJe5IGzj3ZIjzAYCk7qnVYM3KFvo0JpRFftJKtxJcUSMgTaWsIXDakTKfN71fUULhjNNVbNonim5f0Q==}
+    engines: {node: '>=20'}
 
   postcss@8.5.35:
     resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
@@ -13204,6 +13214,8 @@ snapshots:
       playwright-core: 1.64.0-alpha-1790635538000
 
   pngjs@7.0.0: {}
+
+  postal-mime@4.2.1: {}
 
   postcss@8.5.35:
     dependencies:

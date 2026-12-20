@@ -1,6 +1,16 @@
 import type { CloudflareContext } from "@flue/runtime/cloudflare";
 import { createHash } from "node:crypto";
-import { moveAlarm, pendingAlarms, type AlarmScheduler } from "./alarms.ts";
+import {
+  scheduleAlarm,
+  moveAlarm,
+  pendingAlarms,
+  type AlarmScheduler,
+} from "./alarms.ts";
+import {
+  directPriceWatch,
+  directReminder,
+  directSearch,
+} from "./direct-work.ts";
 import { nextRun, routines, type Routine } from "./routines.ts";
 import { beginWorkTurn, rememberFocus } from "./work-focus.ts";
 
@@ -231,8 +241,10 @@ function editRequest(input: string) {
     }
   }
   const limit =
-    /^only (?:notify|tell|alert) me if (?:it|the price) (?:goes|drops|falls) below ([€£$]?\s*\d+(?:[.,]\d{1,2})?\s*[€£$]?)$|^(?:previens|alerte|notifie)[- ]moi (?:seulement|uniquement) si (?:le prix|ca|il) (?:passe|descend|tombe) (?:sous|en dessous de) (\d+(?:[.,]\d{1,2})?\s*€?)$/u.exec(
-      input,
+    /^only (?:notify|tell|alert)(?: me if (?:it|the price) (?:goes|drops|falls))? below ([€£$]?\s*\d+(?:[.,]\d{1,2})?\s*[€£$]?)$|^(?:previens|alerte|notifie)[- ]moi (?:seulement|uniquement) si (?:le prix|ca|il) (?:passe|descend|tombe) (?:sous|en dessous de) (\d+(?:[.,]\d{1,2})?\s*€?)$/u.exec(
+      input.replace(/\b(eur|usd|gbp) (?=\d)/gu, (_, code: string) =>
+        code === "eur" ? "€" : code === "usd" ? "$" : "£",
+      ),
     );
   const value = limit?.[1] ?? limit?.[2];
   if (value && (value.match(/[€£$]/gu)?.length ?? 0) <= 1) {
@@ -395,19 +407,24 @@ function summary(
   dueAt: number,
   zone: string,
   weekly: boolean,
+  created = false,
 ) {
   const date = new Date(dueAt).toLocaleString(fr ? "fr-FR" : "en-GB", {
     timeZone: zone,
     dateStyle: "full",
     timeStyle: "short",
   });
-  const label = weekly
+  const label = created
     ? fr
-      ? "Chaque semaine"
-      : "Weekly"
-    : fr
-      ? "Déplacé"
-      : "Moved";
+      ? "Rappel programmé"
+      : "Reminder scheduled"
+    : weekly
+      ? fr
+        ? "Chaque semaine"
+        : "Weekly"
+      : fr
+        ? "Déplacé"
+        : "Moved";
   return `${label} · ${text}\n${date} (${zone})`;
 }
 
@@ -489,6 +506,66 @@ export async function reviewWork(
       local(Date.now(), zone).date + (/demain|tomorrow/u.test(input) ? day : 0);
     return cancelDay(sql, scheduler, date, zone, Boolean(all[2]));
   }
+  const created = await createWork(sql, scheduler, source, zone);
+  if (created) {
+    return created;
+  }
   const request = editRequest(input);
   return request ? applyEdit(sql, scheduler, zone, request, focus) : null;
+}
+
+async function createWork(
+  sql: Sql,
+  scheduler: Scheduler,
+  source: string,
+  zone: string,
+) {
+  const fr =
+    /^(?:je |il |rappelle|pense|chaque|tous|en semaine|surveille|suis )/iu.test(
+      source.trim(),
+    );
+  const reminder = directReminder(source, zone, Date.now());
+  if (reminder) {
+    const status = await scheduleAlarm(sql, scheduler, reminder);
+    if (status !== "scheduled") {
+      return unavailable[Number(fr)] ?? null;
+    }
+    rememberFocus(sql, reminder.id, "alarm");
+    return summary(fr, reminder.text, reminder.dueAt, zone, false, true);
+  }
+  const search = directSearch(source, zone) ?? directPriceWatch(source, zone);
+  if (search) {
+    const result = await scheduler.addRoutine(search);
+    if (result.status === "exists") {
+      return fr
+        ? "Cette veille est déjà programmée."
+        : "This watch is already scheduled.";
+    }
+    if (result.status !== "scheduled" || !result.next) {
+      return unavailable[Number(fr)] ?? null;
+    }
+    rememberFocus(sql, search.id, "routine");
+    const label =
+      search.frequency === "weekdays"
+        ? fr
+          ? "En semaine"
+          : "Weekdays"
+        : fr
+          ? "Chaque jour"
+          : "Daily";
+    return (
+      label +
+      " · " +
+      search.text +
+      (search.below ? " < " + search.below + " " + search.currency : "") +
+      "\n" +
+      new Date(result.next).toLocaleString(fr ? "fr-FR" : "en-GB", {
+        timeZone: zone,
+      }) +
+      " (" +
+      zone +
+      ")"
+    );
+  }
+  return null;
 }

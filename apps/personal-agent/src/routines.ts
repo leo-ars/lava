@@ -229,18 +229,37 @@ export function preference(text: string) {
 
 export function impliedReminder(text: string, zone: string, now: number) {
   const match =
-    /(?:^|[.!]\s+)(?:il faut que je pense à|je dois penser à|je dois|il faut que je) ([^.!?\n]{2,180}) demain(?: matin)?(?: à ([01]?\d|2[0-3])(?:\s*h|:)([0-5]\d)?| à ([01]?\d|2[0-3]) heures?)?[.!]?$/iu.exec(
+    /(?:^|[.!]\s+)(?:il faut que je pense à|je dois penser à|je dois|il faut que je|rappelle[- ]moi de|pense à me rappeler de) ([^.!?\n]{2,180}) demain(?: matin)?(?: à ([01]?\d|2[0-3])(?:\s*h|:)([0-5]\d)?| à ([01]?\d|2[0-3]) heures?)?[.!]?$/iu.exec(
       text.trim(),
     );
+  const en =
+    /(?:^|[.!]\s+)(?:i need to|i must|remind me to|i have to) ([^.!?\n]{2,180}) tomorrow(?: morning)?(?: at (\d{1,2})(?::([0-5]\d))?\s*(am|pm)?)?[.!]?$/iu.exec(
+      text.trim(),
+    );
+  const task = match?.[1] ?? en?.[1];
+  const clock = match?.[2] ?? match?.[4] ?? en?.[2];
+  const meridian = en?.[4]?.toLowerCase();
   if (
-    !match?.[1] ||
-    (!match[2] && !match[4] && !/demain matin/iu.test(text)) ||
-    /ne (?:me |pas )|sans rappel|si |\?|(?:^|\s)pas\s/iu.test(text)
+    !task ||
+    (!clock &&
+      !/(?:demain matin|tomorrow morning)[.!]?$/iu.test(text.trim())) ||
+    /ne (?:me |pas )|sans rappel|\b(?:if|si|pas|not|without|never|unless|jamais|hypothetical|imagine|every|chaque)\b|\?|[«»“”"]/iu.test(
+      text,
+    )
   ) {
     return null;
   }
-  const hour = Number(match[2] ?? match[4] ?? 9);
-  const minute = Number(match[3] ?? 0);
+  let hour = Number(clock ?? 9);
+  if (hour > 23 || (meridian && (hour === 0 || hour > 12))) {
+    return null;
+  }
+  if (meridian) {
+    hour = (hour % 12) + (meridian === "pm" ? 12 : 0);
+  }
+  if (/tomorrow morning|demain matin/iu.test(text) && hour >= 12) {
+    return null;
+  }
+  const minute = Number(match?.[3] ?? en?.[3] ?? 0);
   const day = new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
     weekday: "short",
@@ -250,7 +269,7 @@ export function impliedReminder(text: string, zone: string, now: number) {
   const dueAt = nextRun(
     {
       id: "",
-      text: match[1],
+      text: task,
       zone,
       hour,
       minute,
@@ -260,11 +279,11 @@ export function impliedReminder(text: string, zone: string, now: number) {
     now,
   );
   const digest = createHash("sha256")
-    .update(JSON.stringify([match[1], dueAt]))
+    .update(JSON.stringify([task, dueAt]))
     .digest("hex");
   return {
     id: `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`,
-    text: match[1],
+    text: task,
     dueAt,
     kind: "reminder" as const,
   };

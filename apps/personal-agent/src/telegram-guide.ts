@@ -27,6 +27,7 @@ export function startActions(french: boolean): Actions {
 }
 
 export const guide = [
+  "/email · Lava address and verified CC · /inbox · latest incoming mail",
   "Send a voice note up to 2 minutes, a location, a forwarded message, a photo or PDF up to 4 MiB.",
   "/files · /file ID question · /deletefile ID\nDeleting a file leaves extracted text in history.\n/voice on or /voice off · English and Spanish audio replies",
   "/memory · /alarms · /missions · /usage · /quiet 22-08\n/panel · settings, time zone and vault\n/export · download history\n/erase · erase Lava data",

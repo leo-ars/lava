@@ -32,6 +32,10 @@ export class PublicModelBudget extends DurableObject {
     return this.#reserve("research", dailyResearchRequests);
   }
 
+  reserveMail() {
+    return this.#reserve("email", 50);
+  }
+
   reserveBrowser() {
     return this.#reserve("browser", dailyBrowserSessions);
   }

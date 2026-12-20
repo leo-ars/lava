@@ -8,6 +8,7 @@ export default defineConfig(({ command, mode }) => {
   const publicBot = mode === "public-telegram";
   const browserOrigin = process.env["LAVA_BROWSER_CONTROL_ORIGIN"];
   const webhookOrigin = process.env["LAVA_TELEGRAM_WEBHOOK_ORIGIN"];
+  const mailDomain = process.env["LAVA_MAIL_DOMAIN"]?.toLowerCase();
   const storeId = process.env["LAVA_TELEGRAM_STORE_ID"];
   if (
     browserOrigin &&
@@ -63,6 +64,13 @@ const console = {
             ...config.vars,
             ...(browserOrigin && { BROWSER_CONTROL_ORIGIN: browserOrigin }),
           };
+          if (mailDomain && command === "build") {
+            if (!/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/u.test(mailDomain)) {
+              throw new Error("Invalid LAVA_MAIL_DOMAIN");
+            }
+            config.vars["MAIL_DOMAIN"] = mailDomain;
+            config.send_email = [{ name: "EMAIL" }];
+          }
           if (storeId) {
             for (const secret of config.secrets_store_secrets) {
               secret.store_id = storeId;

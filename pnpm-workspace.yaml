@@ -56,6 +56,7 @@ catalog:
   oxc-transform-react: ^0.156.0
   oxfmt: ^0.75.0
   oxlint: ^1.90.0
+  postal-mime: 4.2.1
   oxlint-plugin-react-doctor: ^0.9.18
   oxlint-tsgolint: ^7.0.2005
   react: ^19.3.1

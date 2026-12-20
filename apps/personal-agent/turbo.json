@@ -9,6 +9,7 @@
     "build": {
       "env": [
         "LAVA_BROWSER_CONTROL_ORIGIN",
+        "LAVA_MAIL_DOMAIN",
         "LAVA_TELEGRAM_WEBHOOK_ORIGIN",
         "LAVA_TELEGRAM_STORE_ID"
       ],

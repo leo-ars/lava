@@ -30,6 +30,17 @@ import {
 import { chatDelivery } from "./conversation.ts";
 import { reportIssue } from "./issues.ts";
 import {
+  mailCommand,
+  mailKey,
+  Mailbox,
+  eraseMailbox,
+  expireMail,
+  receive,
+  mailPreview,
+  incomingText,
+  type Letter,
+} from "./mail.ts";
+import {
   mediaInput,
   mediaCommand,
   readMedia,
@@ -100,6 +111,7 @@ type Payload =
     }
   | {
       kind: "input";
+      button?: boolean;
       photoAnswer?: string;
       text: string;
       idempotencyKey: string;
@@ -107,6 +119,7 @@ type Payload =
     }
   | {
       kind: "reply";
+      mailKey?: string;
       photoAnswer?: string;
       submissionId: string;
       task?: boolean;
@@ -172,6 +185,95 @@ export class PanamaTelegram extends DurableObject {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS telegram_updates (id INTEGER PRIMARY KEY, expires INTEGER NOT NULL)",
     );
+  }
+
+  // Route objects use a separate name prefix. Only a bound chat can accept a letter.
+  mailRoute(): string | undefined {
+    return this.ctx.storage.kv.get<string>("mail-route");
+  }
+  setMailRoute(target: string, remove = false): boolean {
+    const kv = this.ctx.storage.kv;
+    if (this.#link() || (this.mailRoute() && this.mailRoute() !== target)) {
+      return false;
+    }
+    if (remove) {
+      kv.delete("mail-route");
+    } else {
+      kv.put("mail-route", target);
+    }
+    return true;
+  }
+  #mailbox(link: Link) {
+    const { EMAIL, MAIL_DOMAIN } = this.env;
+    if (!EMAIL || !MAIL_DOMAIN) {
+      return null;
+    }
+    const target = publicTelegram ? link.conversationId : "owner";
+    return new Mailbox(this.ctx.storage.kv, {
+      domain: MAIL_DOMAIN,
+      guest: publicTelegram,
+      ...(!publicTelegram && { owner: this.env.OWNER_EMAIL }),
+      active: () => this.#acceptsLink(link),
+      send: (message) => EMAIL.send(message),
+      sync: () => this.ctx.storage.sync(),
+      reserve: async () =>
+        !publicTelegram ||
+        (await this.env.PUBLIC_MODEL_BUDGET.getByName("mail").reserveMail()),
+      register: (alias) =>
+        this.env.PANAMA_TELEGRAM.getByName("route:" + alias).setMailRoute(
+          target,
+        ),
+    });
+  }
+  async #forgetMail(link: Link) {
+    const kv = this.ctx.storage.kv;
+    const alias = kv.get<string>("mail:alias");
+    if (alias) {
+      await this.env.PANAMA_TELEGRAM.getByName("route:" + alias).setMailRoute(
+        publicTelegram ? link.conversationId : "owner",
+        true,
+      );
+    }
+    eraseMailbox(kv);
+  }
+  async prepareEmail(
+    conversationId: string,
+    key: string,
+    data: { to: string; subject: string; text: string },
+  ): Promise<string> {
+    const link = this.#link();
+    if (!link || link.conversationId !== conversationId || this.#resetting) {
+      return "unavailable";
+    }
+    const box = this.#mailbox(link);
+    if (!box) {
+      return "unavailable";
+    }
+    const result = await box.prepare(key, data);
+    if (result === "prepared") {
+      await this.#wakeAt(Date.now() + 10 * minute);
+    }
+    return result;
+  }
+  async receiveMail(alias: string, letter: Letter): Promise<boolean> {
+    const link = this.#link();
+    if (!link || this.#resetting) {
+      return false;
+    }
+    await this.#wakeAt(Date.now());
+    if (!this.#acceptsLink(link)) {
+      return false;
+    }
+    const kv = this.ctx.storage.kv;
+    const result = receive(kv, alias, letter);
+    if (result === "accepted") {
+      this.#putJob(
+        "mail:" + letter.id,
+        link,
+        messageJob(incomingText(letter)).payload,
+      );
+    }
+    return result === "accepted" || result === "duplicate";
   }
 
   #link() {
@@ -301,6 +403,9 @@ export class PanamaTelegram extends DurableObject {
       this.ctx.storage.kv.delete("link");
       this.#clearJobs();
       await this.#running;
+      if (link) {
+        await this.#forgetMail(link);
+      }
     }
   }
 
@@ -460,6 +565,7 @@ export class PanamaTelegram extends DurableObject {
               ? { kind: "media" as const, media }
               : {
                   kind: "input" as const,
+                  button: Boolean(update.action),
                   text:
                     message.text === "/start" &&
                     message.from.language_code?.startsWith("fr")
@@ -622,6 +728,7 @@ export class PanamaTelegram extends DurableObject {
     }
     const next = Math.min(
       now + day,
+      expireMail(kv, Date.now()),
       kv.get<Pairing>("pairing")?.expires ?? Infinity,
       kv.get<{ expires: number }>("erase")?.expires ?? Infinity,
       ...Array.from(kv.list<Job>({ prefix: jobPrefix }), ([, { due }]) => due),
@@ -630,6 +737,8 @@ export class PanamaTelegram extends DurableObject {
       [...kv.list({ prefix: jobPrefix, limit: 1 })].length ||
       kv.get("pairing") ||
       kv.get("erase") ||
+      kv.get("mail:draft") ||
+      kv.get("mail:verify") ||
       [...kv.list({ prefix: "seen:", limit: 1 })].length ||
       sql.exec("SELECT id FROM telegram_updates LIMIT 1").toArray().length
     ) {
@@ -883,6 +992,12 @@ export class PanamaTelegram extends DurableObject {
     );
     if (!history || !settlement) {
       return { due: Date.now() + 2_000, payload };
+    }
+    if (payload.mailKey && !payload.task && !payload.photoAnswer) {
+      const preview = mailPreview(this.ctx.storage.kv, payload.mailKey);
+      if (preview) {
+        return choices(preview.text, preview.actions, preview.expires);
+      }
     }
     if (settlement.outcome !== "completed") {
       if (payload.photoAnswer) {
@@ -1149,6 +1264,15 @@ export class PanamaTelegram extends DurableObject {
     const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
 
     let { text } = payload;
+    const mail = mailCommand(text);
+    if (mail) {
+      const box = this.#mailbox(link);
+      if (!box) {
+        return messageJob("L’adresse e-mail Lava n’est pas encore activée.");
+      }
+      const result = await box.command(mail, payload.button);
+      return choices(result.text, result.actions, result.expires);
+    }
     if (/^\/(?:file|files|deletefile)(?:\s|$)/u.test(text)) {
       const answer = await mediaCommand(
         this.env,
@@ -1191,27 +1315,8 @@ export class PanamaTelegram extends DurableObject {
     if (menu) {
       return menu;
     }
-    if (text === "/export") {
-      return messageJob(
-        "The export contains your Lava conversation, notes, alarms, missions and to-dos. It excludes vault entries, login sessions and media files. To send a copy to Telegram, use /export confirm.",
-      );
-    }
-    if (text === "/export confirm") {
-      return { due: Date.now(), payload: { kind: "export" } };
-    }
-    if (text === "/erase") {
-      const code = crypto.randomUUID();
-      kv.put("erase", {
-        code,
-        expires: Date.now() + 5 * minute,
-        version: link.version,
-      });
-      return messageJob(
-        `To erase your Lava conversation, notes, vault, stored files, to-dos, routines and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
-      );
-    }
-    if (text.startsWith("/erase ")) {
-      return this.#confirmErase(key, text, link);
+    if (/^\/(?:export|erase)(?: |$)/u.test(text)) {
+      return this.#privacyCommand(key, text, link);
     }
     const { idempotencyKey } = payload;
     if (
@@ -1234,9 +1339,37 @@ export class PanamaTelegram extends DurableObject {
       payload: {
         kind: "reply",
         submissionId: receipt.submissionId,
+        mailKey: mailKey(text),
         ...(payload.photoAnswer ? { photoAnswer: payload.photoAnswer } : {}),
       },
     };
+  }
+
+  #privacyCommand(key: string, text: string, link: Link) {
+    const { kv } = this.ctx.storage;
+    if (text === "/export") {
+      return messageJob(
+        "The export contains your Lava conversation, notes, alarms, missions and to-dos. It excludes the separate mailbox, vault entries, login sessions and media files. To send a copy to Telegram, use /export confirm.",
+      );
+    }
+    if (text === "/export confirm") {
+      return { due: Date.now(), payload: { kind: "export" as const } };
+    }
+    if (text === "/erase") {
+      const code = crypto.randomUUID();
+      kv.put("erase", {
+        code,
+        expires: Date.now() + 5 * minute,
+        version: link.version,
+      });
+      return messageJob(
+        `To erase your Lava conversation, notes, mailbox, vault, stored files, to-dos, routines and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
+      );
+    }
+    if (text.startsWith("/erase ")) {
+      return this.#confirmErase(key, text, link);
+    }
+    return messageJob("Use /export or /erase.");
   }
 
   async #browserUtility(
@@ -1403,6 +1536,7 @@ export class PanamaTelegram extends DurableObject {
       if (!kv.get(key)) {
         return messageJob("Erasure was canceled.");
       }
+      await this.#forgetMail(link);
       await eraseMedia(this.env, link.conversationId);
       await this.env.FLUE_ASSISTANT_AGENT.getByName(
         link.conversationId,
@@ -1422,7 +1556,7 @@ export class PanamaTelegram extends DurableObject {
         kv.put("link", { ...link, linkedAt: Date.now() });
       }
       return messageJob(
-        "Erased your Lava conversation, notes, vault, stored files, to-dos, routines and alarms. Telegram history remains.",
+        "Erased your Lava conversation, notes, mailbox, vault, stored files, to-dos, routines and alarms. Telegram history remains.",
       );
     } catch {
       return messageJob("Couldn’t confirm erasure. Use /erase to try again.");

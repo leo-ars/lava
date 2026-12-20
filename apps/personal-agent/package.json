@@ -7,6 +7,7 @@
     "@flue/sdk": "catalog:",
     "hono": "catalog:",
     "jose": "catalog:",
+    "postal-mime": "catalog:",
     "valibot": "catalog:",
     "zod": "catalog:"
   },
@@ -36,6 +37,7 @@
     "deploy": "wrangler deploy --config dist/personal_agent/wrangler.json",
     "deploy:check": "wrangler deploy --config dist/personal_agent/wrangler.json --dry-run",
     "deploy:public": "wrangler deploy --config .cloudflare/public-build/personal_agent/wrangler.json",
+    "eval:build": "node tests/live/build.ts",
     "dev": "vite dev",
     "test": "vitest run",
     "types": "mkdir -p .cloudflare/types && wrangler types --config wrangler.jsonc --strict-vars false .cloudflare/types/index.d.ts && wrangler types --config wrangler.public.jsonc --env-interface PublicTelegramEnv --include-runtime false --strict-vars false .cloudflare/types/public-telegram.d.ts",

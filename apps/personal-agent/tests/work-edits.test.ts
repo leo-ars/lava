@@ -187,3 +187,121 @@ test("binds Telegram approvals to a single preview and keeps a newer one safe", 
   expect(await upcoming()).toHaveLength(0);
   expect(await turn(current)).toContain("expired");
 });
+
+test.each([
+  ["Rappelle-moi de réserver une table demain matin.", "07:00"],
+  ["Il faut que je pense à appeler le dentiste demain à 9 h.", "07:00"],
+  ["Je dois penser à payer le loyer demain à 08:35", "06:35"],
+  ["Je dois refaire le passeport demain à 16 heures", "14:00"],
+  ["I need to pay my bill tomorrow at 4:30 pm.", "14:30"],
+  ["Remind me to pack tomorrow morning.", "07:00"],
+  ["I have to call Alex tomorrow at 12 pm.", "10:00"],
+  ["I must send the quote tomorrow at 12 am.", "23:00"],
+])(
+  "one reminder from one clear request, including retries · %s",
+  async (source, time) => {
+    const { turn, upcoming } = setup();
+    const reply = await turn(source);
+    expect(reply).toMatch(/Rappel programmé|Reminder scheduled/u);
+    expect(reply).not.toMatch(/\?|[a-f0-9-]{36}/u);
+    await turn(source);
+    expect(await upcoming()).toEqual([
+      Date.parse(
+        "2026-03-" + (time === "23:00" ? "28" : "29") + "T" + time + "Z",
+      ),
+    ]);
+  },
+);
+
+test.each([
+  "If I need to call tomorrow at 8 am, what should I say?",
+  "I need to pay tomorrow at 17 pm.",
+  "Je dois appeler demain matin à 21h.",
+  "Je dois appeler demain à 9h si le vol est annulé.",
+  "Ne me rappelle pas de payer demain à 14h.",
+  "Je préfère le train. Je dois réserver demain à 9h.",
+  "Remind me to pay my electricity bill.",
+  "Every day at 7 am search for my passport number",
+  "Chaque jour à 8h cherche les informations de mon compte",
+  "Every day at 8 am search for cats and email me",
+  "Every day at 8 am search for token 012345678",
+])(
+  "ambiguous or private requests never take the automatic path · %s",
+  async (source) => {
+    const { turn, upcoming, sql } = setup();
+    expect(await turn(source)).toBeNull();
+    expect(await upcoming()).toEqual([]);
+    expect(routines(sql)).toEqual([]);
+  },
+);
+
+test.each([
+  [
+    "Every day at 8 am search for Cloudflare Workers releases and notify me of new results.",
+    "Cloudflare Workers releases",
+    "daily",
+    8,
+    0,
+  ],
+  [
+    "Chaque jour à 7h30, recherche billets Paris Lyon et préviens-moi des nouveaux résultats.",
+    "billets Paris Lyon",
+    "daily",
+    7,
+    30,
+  ],
+  [
+    "En semaine à 17h cherche vols directs Toulouse",
+    "vols directs Toulouse",
+    "weekdays",
+    17,
+    0,
+  ],
+  ["Every weekday at 5 pm look up AI news", "AI news", "weekdays", 17, 0],
+] as const)(
+  "creates real search state without asking again · %s",
+  async (source, query, frequency, hour, minute) => {
+    const { turn, sql } = setup();
+    expect(await turn(source)).toContain(query);
+    expect(routines(sql)).toMatchObject([
+      { query, frequency, hour, minute, zone },
+    ]);
+  },
+);
+
+test.each([
+  [
+    "Watch https://example.com/bike daily at 9 am and only alert me below EUR 300.",
+    9,
+    0,
+    300,
+    "EUR",
+  ],
+  [
+    "Surveille https://example.com/bike tous les jours à 9h30 et préviens-moi sous 120,50 €.",
+    9,
+    30,
+    120.5,
+    "EUR",
+  ],
+  [
+    "Monitor https://example.com/bike every weekday at 3 pm, notify me only under £140",
+    15,
+    0,
+    140,
+    "GBP",
+  ],
+])(
+  "watch stores exactly the confirmed public threshold · %s",
+  async (source, hour, minute, below, currency) => {
+    const { turn, sql } = setup();
+    expect(await turn(source)).toContain(currency);
+    expect(routines(sql)).toMatchObject([
+      { url: "https://example.com/bike", hour, minute, below, currency },
+    ]);
+    expect(await turn("Only alert below EUR 250.")).toContain("250");
+    expect(routines(sql)).toMatchObject([
+      { below: 250, currency: "EUR", hour, minute },
+    ]);
+  },
+);
