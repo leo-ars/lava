@@ -85,7 +85,7 @@ function setup(
   };
   const run = vi
     .fn<() => Promise<unknown>>()
-    .mockResolvedValue({ answer: "Total EUR 15" });
+    .mockResolvedValue({ choices: [{ message: { content: "Total EUR 15" } }] });
   const toMarkdown = vi
     .fn<() => Promise<unknown>>()
     .mockResolvedValue({ format: "text", data: "PDF document text" });
@@ -159,6 +159,7 @@ test("photo selection respects the size cap and ignores forwarded captions", () 
 test("photo OCR uses in-memory bytes; private file reads, recalls, removal and erasure stay scoped", async () => {
   const { env, files, request, read, run } = setup();
   expect(await read()).toEqual({
+    photoAnswer: "Total EUR 15",
     text: expect.stringContaining("Total EUR 15"),
   });
   expect(request).toHaveBeenLastCalledWith(
@@ -166,9 +167,22 @@ test("photo OCR uses in-memory bytes; private file reads, recalls, removal and e
     expect.objectContaining({ redirect: "manual" }),
   );
   expect(run).toHaveBeenCalledWith(
-    "@cf/moondream/moondream3.1-9B-A2B",
+    "@cf/google/gemma-4-26b-a4b-it",
     expect.objectContaining({
-      image: expect.stringMatching(/^data:image\/jpeg;base64,/u),
+      messages: expect.arrayContaining([
+        expect.objectContaining({
+          role: "user",
+          content: [
+            {
+              type: "image_url",
+              image_url: {
+                url: expect.stringMatching(/^data:image\/jpeg;base64,/u),
+              },
+            },
+            { type: "text", text: "How much?" },
+          ],
+        }),
+      ]),
     }),
     expect.anything(),
   );
@@ -289,15 +303,50 @@ test("long PDF questions retrieve a relevant excerpt far past the opening sectio
 test("handles the Workers AI non-streaming receipt envelope", async () => {
   const { run, read } = setup();
   run.mockResolvedValueOnce({
-    result: { answer: "Coffee Shop EUR 25.00", finish_reason: "stop" },
+    result: { choices: [{ message: { content: "Coffee Shop EUR 25.00" } }] },
     usage: {},
   });
   expect(await read()).toEqual({
+    photoAnswer: "Coffee Shop EUR 25.00",
     text: expect.stringContaining("Coffee Shop EUR 25.00"),
   });
   expect(run).toHaveBeenCalledWith(
-    expect.stringContaining("moondream"),
+    expect.stringContaining("gemma-4"),
     expect.objectContaining({ stream: false }),
+    expect.anything(),
+  );
+});
+
+test("a photo without a caption uses the Telegram language and retains the visual answer", async () => {
+  const { run, env } = setup();
+  const media = mediaInput(
+    parse({
+      from: { id: 123, is_bot: false, language_code: "fr" },
+      photo: [{ file_id: "photo" }],
+    }),
+  );
+  if (!media) {
+    throw new Error("Expected image input");
+  }
+  run.mockResolvedValueOnce({
+    choices: [{ message: { content: "Du chocolat noir à 85 %." } }],
+  });
+  expect(await readMedia(env, media, signal, true, user, id)).toEqual({
+    text: expect.stringContaining("Du chocolat noir à 85 %."),
+    photoAnswer: "Du chocolat noir à 85 %.",
+  });
+  expect(run).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({
+      messages: expect.arrayContaining([
+        expect.objectContaining({
+          role: "user",
+          content: expect.arrayContaining([
+            { type: "text", text: expect.stringContaining("in fr.") },
+          ]),
+        }),
+      ]),
+    }),
     expect.anything(),
   );
 });

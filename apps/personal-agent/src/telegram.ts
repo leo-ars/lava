@@ -98,8 +98,19 @@ type Payload =
       idempotencyKey: string;
       receivedAt: number;
     }
-  | { kind: "input"; text: string; idempotencyKey: string; receivedAt?: number }
-  | { kind: "reply"; submissionId: string; task?: boolean }
+  | {
+      kind: "input";
+      photoAnswer?: string;
+      text: string;
+      idempotencyKey: string;
+      receivedAt?: number;
+    }
+  | {
+      kind: "reply";
+      photoAnswer?: string;
+      submissionId: string;
+      task?: boolean;
+    }
   | {
       kind: "message";
       text: string;
@@ -669,6 +680,19 @@ export class PanamaTelegram extends DurableObject {
     }
   }
 
+  async #typing(link: Link, signal: AbortSignal) {
+    try {
+      await telegramCall(
+        this.env,
+        "sendChatAction",
+        { chat_id: link.chatId, action: "typing" },
+        signal,
+      );
+    } catch {
+      // A missing typing indicator should never delay or repeat a reply.
+    }
+  }
+
   #step(key: string, job: Job, link: Link, signal: AbortSignal) {
     const { payload } = job;
     if (payload.kind === "message" || payload.kind === "export") {
@@ -678,6 +702,9 @@ export class PanamaTelegram extends DurableObject {
       return this.#readReply(payload, link, signal);
     }
     if (payload.kind === "voice" || payload.kind === "media") {
+      if (payload.kind === "media" && payload.media.kind === "upload") {
+        this.ctx.waitUntil(this.#typing(link, signal));
+      }
       const conversion =
         payload.kind === "voice"
           ? transcribeVoice(
@@ -704,6 +731,10 @@ export class PanamaTelegram extends DurableObject {
           due: Date.now(),
           payload: {
             kind: "input",
+            ...("photoAnswer" in result &&
+            typeof result.photoAnswer === "string"
+              ? { photoAnswer: result.photoAnswer }
+              : {}),
             text:
               payload.kind === "voice" && payload.forwarded
                 ? "Telegram attachment · Forwarded voice transcript: " +
@@ -854,6 +885,9 @@ export class PanamaTelegram extends DurableObject {
       return { due: Date.now() + 2_000, payload };
     }
     if (settlement.outcome !== "completed") {
+      if (payload.photoAnswer) {
+        return messageJob(telegramReplyText(payload.photoAnswer));
+      }
       if (publicTelegram && isPublicModelBudgetExhausted(settlement.error)) {
         return messageJob(
           "Lava has reached today’s AI limit. Try again after midnight UTC. /help, /memory, and /export still work.",
@@ -875,6 +909,12 @@ export class PanamaTelegram extends DurableObject {
       },
       id,
     );
+    // A photo never authorizes a pending form, even if a label contains a command.
+    if (payload.photoAnswer) {
+      return messageJob(
+        telegramReplyText(reply.text.trim() || payload.photoAnswer),
+      );
+    }
     const approval = /\/confirm-(browser|form)\s+([0-9a-f-]{36})/iu.exec(
       reply.text,
     );
@@ -1188,15 +1228,14 @@ export class PanamaTelegram extends DurableObject {
       signal: timeout,
     });
     signal.throwIfAborted();
-    await telegramCall(
-      this.env,
-      "sendChatAction",
-      { chat_id: link.chatId, action: "typing" },
-      signal,
-    ).catch(() => undefined);
+    this.ctx.waitUntil(this.#typing(link, signal));
     return {
       due: Date.now(),
-      payload: { kind: "reply", submissionId: receipt.submissionId },
+      payload: {
+        kind: "reply",
+        submissionId: receipt.submissionId,
+        ...(payload.photoAnswer ? { photoAnswer: payload.photoAnswer } : {}),
+      },
     };
   }
 
