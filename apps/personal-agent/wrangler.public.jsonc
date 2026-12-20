@@ -18,7 +18,9 @@
     "BROWSER_CONTROL_ORIGIN": "",
     "TELEGRAM_BOT_USERNAME": "lava_telegram_bot",
   },
+  "secrets": { "required": ["BROWSER_SESSION_KEY"] },
   "ai": { "binding": "AI" },
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lava-guest-media-v1" }],
   "browser": { "binding": "BROWSER" },
   "secrets_store_secrets": [
     {

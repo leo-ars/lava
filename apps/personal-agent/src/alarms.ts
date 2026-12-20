@@ -1,5 +1,6 @@
 import type { CloudflareContext } from "@flue/runtime/cloudflare";
 import { z } from "zod";
+import { initializeFocus, rememberFocus } from "./work-focus.ts";
 
 type Sql = CloudflareContext["storage"]["sql"];
 
@@ -133,6 +134,7 @@ export async function moveAlarm(
     id,
     revision,
   );
+  rememberFocus(sql, id, "alarm");
   await scheduler.cancelSchedule(current.scheduleId);
   return "scheduled";
 }
@@ -169,10 +171,12 @@ export async function scheduleAlarm(
     return "limit";
   }
   await arm(scheduler, alarm);
+  rememberFocus(sql, alarm.id, "alarm");
   return "scheduled";
 }
 
 export function initializeAlarms(sql: Sql) {
+  initializeFocus(sql);
   sql.exec(`
     CREATE TABLE IF NOT EXISTS panama_alarm_history (
       id TEXT PRIMARY KEY,

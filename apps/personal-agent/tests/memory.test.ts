@@ -25,7 +25,7 @@ beforeAll(async () => {
     throw new Error("The test Worker did not start on a TCP port");
   }
   origin = `http://127.0.0.1:${address.port}`;
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   await server?.close();
@@ -119,10 +119,10 @@ test("recalls an older preference, updates and forgets it, and erases saved note
   expect(saved.headers.get("Cache-Control")).toBe("no-store");
   expect(await saved.json()).toEqual({
     notes: [
-      { label: "I like blue", note: "I like blue." },
-      { label: "I like chess", note: "I like chess." },
-      { label: "I like jazz", note: "I like jazz." },
-      { label: "I like tea", note: "I like tea." },
+      { category: "preferences", label: "I like blue", note: "I like blue." },
+      { category: "preferences", label: "I like chess", note: "I like chess." },
+      { category: "preferences", label: "I like jazz", note: "I like jazz." },
+      { category: "preferences", label: "I like tea", note: "I like tea." },
     ],
   });
 

@@ -1,14 +1,26 @@
 import type { CloudflareAIBinding } from "@flue/runtime/cloudflare/workers-ai";
-import { DurableObject } from "cloudflare:workers";
+import {
+  getCloudflareContext,
+  type CloudflareContext,
+} from "@flue/runtime/cloudflare";
+import { DurableObject, env as workerEnv } from "cloudflare:workers";
 import { assistantModelId, publicModelBudgetError } from "./model.ts";
+
+import { publicTelegram } from "./telegram-api.ts";
+import { account, utcDay, meteredResponse, type Tokens } from "./usage.ts";
 
 const dailyModelCalls = 100;
 const dailyResearchRequests = 10;
 const dailyBrowserSessions = 10;
 export const publicOutputLimit = 1_024;
 
-export function utcDay(now = Date.now()) {
-  return Math.floor(now / 86_400_000);
+export function reserveUsage(
+  kind: "model" | "embedding" | "browser" | "web",
+  mission?: string,
+  tokens?: Tokens,
+  sql: CloudflareContext["storage"]["sql"] = getCloudflareContext().storage.sql,
+) {
+  return account(workerEnv, publicTelegram, sql, kind, mission, tokens);
 }
 
 export class PublicModelBudget extends DurableObject {
@@ -48,22 +60,32 @@ declare global {
 export function publicModelBinding(
   env: Cloudflare.Env,
   binding: CloudflareAIBinding,
+  guest = true,
 ): CloudflareAIBinding {
   return {
     async run(model, inputs, options) {
-      if (model !== assistantModelId) {
+      if (guest && model !== assistantModelId) {
         throw new Error("Model unavailable for public Lava.");
       }
-      if (!(await env.PUBLIC_MODEL_BUDGET.getByName("daily").reserve())) {
+      const sql = getCloudflareContext().storage.sql;
+      const day = utcDay();
+      const tokens = {
+        input: Math.ceil(JSON.stringify(inputs).length / 3.5),
+        output: guest ? publicOutputLimit : 16384,
+      };
+      if (!(await account(env, guest, sql, "model", undefined, tokens))) {
         throw new Error(publicModelBudgetError);
       }
-      const capped: Record<string, unknown> = {
-        ...inputs,
-        max_completion_tokens: publicOutputLimit,
-        reasoning_effort: "none",
-      };
-      delete capped["max_tokens"];
-      return binding.run(model, capped, options);
+      const payload = { ...inputs };
+      if (guest) {
+        payload["max_completion_tokens"] = publicOutputLimit;
+        payload["reasoning_effort"] = "none";
+        delete payload["max_tokens"];
+      }
+      const response = await binding.run(model, payload, options);
+      return response instanceof Response
+        ? meteredResponse(response, sql, tokens, day)
+        : response;
     },
   };
 }

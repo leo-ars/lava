@@ -1,20 +1,31 @@
 import type { CloudflareContext } from "@flue/runtime/cloudflare";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
+import type { BrowserFile } from "./browser-files.ts";
 import { browserTicketSeconds } from "./browser-handoff.ts";
 import {
   navigationHosts,
   runBrowserStep,
   supportsBrowserScript,
 } from "./browser-navigation.ts";
+import {
+  currentTarget,
+  targets,
+  fillLogin,
+  fileAction,
+  type Credentials,
+  type UtilityResult,
+} from "./browser-private.ts";
+import { rememberSession, restoreSession } from "./browser-profile.ts";
 import { lookupBrowserSession } from "./browser-session.ts";
 import { publicUrl } from "./browser.ts";
-import { publicTelegram } from "./telegram-api.ts";
+import { reserveUsage } from "./public-model-budget.ts";
 
 type Sql = CloudflareContext["storage"]["sql"];
 const sessionSchema = z.object({
   id: z.string(),
   hosts: z.array(z.string()),
+  targetId: z.string().optional(),
   handoffUntil: z.number(),
   ticket: z.object({ code: z.uuid(), expires: z.number() }).optional(),
 });
@@ -30,6 +41,12 @@ const draftSchema = z.object({
 
 const sessionKey = "flare-browser-session";
 const draftKey = "flare-browser-draft";
+const profileKey = "lava-browser-profile";
+const profileSchema = z.object({
+  value: z.string(),
+  id: z.string(),
+  expires: z.number(),
+});
 const minutes = 60_000;
 const fillableInputTypes = new Set([
   "text",
@@ -119,6 +136,14 @@ export class InteractiveBrowser {
     return result;
   }
 
+  #invalidateAccess(session: Session) {
+    this.#delete(draftKey);
+    if (session.ticket) {
+      delete session.ticket;
+      this.#put(sessionKey, session);
+    }
+  }
+
   #forget() {
     this.#delete(sessionKey);
     this.#delete(draftKey);
@@ -174,7 +199,7 @@ export class InteractiveBrowser {
         currentHosts.has(target.data.hostname) &&
         extraHosts.every((host) => currentHosts.has(host))
       ) {
-        this.#delete(draftKey);
+        this.#invalidateAccess(current);
         const result = await this.#step(current, {
           kind: "open",
           url: target.data.href,
@@ -201,14 +226,11 @@ export class InteractiveBrowser {
         ]),
       ];
       signal?.throwIfAborted();
-      if (
-        publicTelegram &&
-        !(await env.PUBLIC_MODEL_BUDGET.getByName("daily").reserveBrowser())
-      ) {
+      if (!(await reserveUsage("browser", undefined, undefined, this.#sql))) {
         return {
           status: "browser_limit",
           message:
-            "Lava has reached its shared browser session limit for today. Try again after midnight UTC.",
+            "Lava has reached the browser session limit for today. Try again after midnight UTC.",
         };
       }
       signal?.throwIfAborted();
@@ -236,6 +258,12 @@ export class InteractiveBrowser {
 
   expire(id: string) {
     return this.#exclusive(async () => {
+      if (id.startsWith("profile:")) {
+        if (this.#get(profileKey, profileSchema)?.id === id) {
+          this.#delete(profileKey);
+        }
+        return { status: "expired" as const };
+      }
       const session = this.#session();
       if (session?.id === id) {
         await this.#close(session);
@@ -368,7 +396,7 @@ export class InteractiveBrowser {
         return { status: "no_active_approval" };
       }
       signal.throwIfAborted();
-      this.#delete(draftKey);
+      this.#invalidateAccess(session);
       try {
         const result = await this.#step(session, {
           kind: "apply",
@@ -382,6 +410,138 @@ export class InteractiveBrowser {
       } catch {
         return { status: "delivery_unknown" };
       }
+    });
+  }
+
+  autofill(action: Credentials) {
+    return this.#exclusive(async () => {
+      const session = this.#session();
+      if (!session || session.handoffUntil) {
+        return { status: "manual" };
+      }
+      this.#delete(draftKey);
+      delete session.ticket;
+      // Pause model actions until the user signs in via Live View and resumes.
+      this.#put(sessionKey, { ...session, handoffUntil: 1 });
+      return fillLogin(env.BROWSER, session, action);
+    });
+  }
+
+  tabs(index?: number) {
+    return this.#exclusive(async () => {
+      const session = this.#session();
+      if (!session || session.handoffUntil) {
+        return { status: session ? "handoff" : "no_session" };
+      }
+      const tabs = await targets(env.BROWSER, session);
+      if (index === undefined) {
+        return {
+          status: "tabs",
+          text:
+            tabs
+              .slice(0, 12)
+              .map((tab, i) => i + 1 + ". " + tab.origin)
+              .join("\n") || "No allowed tabs.",
+        };
+      }
+
+      const tab = tabs[index - 1];
+      if (!tab) {
+        return { status: "missing", text: "Try /browser tabs." };
+      }
+      await env.BROWSER.devtools.activateTarget(session.id, tab.id);
+      this.#delete(draftKey);
+      delete session.ticket;
+      this.#put(sessionKey, { ...session, targetId: tab.id });
+      return { status: "selected", text: "Selected " + tab.origin };
+    });
+  }
+
+  utility(
+    text: string,
+    file: BrowserFile | undefined,
+    tenant: string,
+    schedule: (id: string, when: Date) => Promise<unknown>,
+  ): Promise<UtilityResult> {
+    const index = /^\/browser tab (\d{1,2})$/u.exec(text)?.[1];
+    if (text === "/browser tabs" || index) {
+      return this.tabs(index ? Number(index) : undefined);
+    }
+    return this.#exclusive(async (): Promise<UtilityResult> => {
+      if (text === "/browser forget") {
+        this.#delete(profileKey);
+        return {
+          status: "forgotten",
+          text: "Saved session removed. Use /browser close to end the current session.",
+        };
+      }
+      const session = this.#session();
+      if (!session || session.handoffUntil) {
+        return { status: session ? "handoff" : "no_session" };
+      }
+      const tabs = await targets(env.BROWSER, session);
+      const tab = currentTarget(tabs, session);
+      if (!tab) {
+        return {
+          status: "missing",
+          text: "Choose a page with /browser tabs and /browser tab <number>.",
+        };
+      }
+      if (text === "/browser remember " + tab.origin) {
+        const expires = Date.now() + 1440 * minutes;
+        const id = "profile:" + crypto.randomUUID();
+        const value = await rememberSession(
+          env,
+          tenant,
+          session.id,
+          tab,
+          expires,
+        );
+        if (!value) {
+          return {
+            status: "manual",
+            text: "This site does not support session saving.",
+          };
+        }
+        await schedule(id, new Date(expires));
+        this.#put(profileKey, { value, id, expires });
+        return {
+          status: "saved",
+          text: "Session saved for up to 24 h. Use /browser forget to remove it.",
+        };
+      }
+      if (text === "/browser restore " + tab.origin) {
+        const saved = this.#get(profileKey, profileSchema);
+        if (!saved || saved.expires <= Date.now()) {
+          return { status: "expired", text: "No saved session." };
+        }
+        this.#invalidateAccess(session);
+        const ok = await restoreSession(
+          env,
+          tenant,
+          session.id,
+          tab,
+          saved.value,
+        );
+        return {
+          status: ok ? "restored" : "unavailable",
+          text: ok
+            ? "Session restored. Open the page again to refresh it."
+            : "No matching session.",
+        };
+      }
+      if (/^\/browser (?:restore|remember)\b/u.test(text)) {
+        return {
+          status: "origin",
+          text:
+            "To save or restore this site's session for up to 24 h, include its exact origin, " +
+            tab.origin,
+        };
+      }
+      if (text.startsWith("/browser upload ")) {
+        this.#invalidateAccess(session);
+      }
+      return fileAction(env.BROWSER, session, tab, text, file);
     });
   }
 
@@ -448,6 +608,7 @@ export class InteractiveBrowser {
       }
       const view = await env.BROWSER.getLiveView(session.id, {
         mode: "tab",
+        ...(session.targetId ? { targetId: session.targetId } : {}),
         expiresInMs: minutes,
       });
       this.#put(sessionKey, { ...session, handoffUntil: Date.now() + minutes });

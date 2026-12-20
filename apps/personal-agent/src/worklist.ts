@@ -7,6 +7,7 @@ import {
   type AlarmScheduler,
   type AlarmCreation,
 } from "./alarms.ts";
+import { rememberFocus } from "./work-focus.ts";
 
 type Sql = CloudflareContext["storage"]["sql"];
 
@@ -74,6 +75,7 @@ export function addTodo(sql: Sql, id: string, text: string) {
     text,
     Date.now(),
   );
+  rememberFocus(sql, id, "todo");
   return "pending";
 }
 

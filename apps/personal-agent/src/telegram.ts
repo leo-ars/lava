@@ -12,6 +12,7 @@ import {
   isResearchCommand,
 } from "./agents/chat-command.ts";
 import { alarmInput, alarmMessages, parseAlarmTime } from "./alarms.ts";
+import { sendFile } from "./browser-files.ts";
 import { browserHandoffLink, browserTicketSeconds } from "./browser-handoff.ts";
 import {
   keyboard,
@@ -28,8 +29,15 @@ import {
 } from "./conversation-storage.ts";
 import { chatDelivery } from "./conversation.ts";
 import { reportIssue } from "./issues.ts";
+import {
+  mediaInput,
+  mediaCommand,
+  readMedia,
+  eraseMedia,
+  speakReply,
+  getMediaFile,
+} from "./media.ts";
 import { isPublicModelBudgetExhausted } from "./model.ts";
-import { utcDay } from "./public-model-budget.ts";
 import {
   publicTelegram,
   TelegramApiError,
@@ -42,6 +50,14 @@ import {
   telegramWebhookPath,
   type TelegramUpdate,
 } from "./telegram-api.ts";
+import {
+  guide,
+  startActions,
+  welcome,
+  quietRequest,
+  previewButtons,
+} from "./telegram-guide.ts";
+import { utcDay, usageText, usageToday, allowBurst } from "./usage.ts";
 import { transcribeVoice } from "./voice.ts";
 
 const minute = 60_000;
@@ -49,28 +65,6 @@ const day = 24 * 60 * minute;
 const pendingLimit = 30;
 const publicDailyMessages = 40;
 const jobPrefix = "job:";
-const telegramHelp = [
-  "🔥 Hi, I’m Lava. Send text or a voice note up to 2 minutes. Type commands and confirmations.",
-  [
-    "Try sending me one of these:",
-    "• Find the official site for the Louvre and check when it opens.",
-    "• Remember travel: I prefer direct flights.",
-    "• Open the restaurant’s site and prepare a table request for two.",
-    ...(!publicTelegram
-      ? ["• Remind me tomorrow at 10 a.m. to renew my passport."]
-      : []),
-  ].join("\n"),
-  [
-    "/browser open https://example.com — open a page directly",
-    "/browser — take over the browser to sign in",
-    "/panel — Mon espace · /missions — Suivis récurrents",
-    "/memory — see saved notes",
-    "/alarms — see alarms",
-    "/export — download your data",
-    "/erase — erase your Lava data",
-  ].join("\n"),
-  "Telegram bot chats aren’t end-to-end encrypted.",
-].join("\n\n");
 const botProfile = z.object({ username: z.string().regex(/^\w{5,32}$/u) });
 const webhookInfo = z.object({
   url: z.string(),
@@ -92,7 +86,14 @@ type Pairing = {
 };
 type Payload =
   | {
+      kind: "media";
+      media: NonNullable<ReturnType<typeof mediaInput>>;
+      idempotencyKey: string;
+      receivedAt: number;
+    }
+  | {
       kind: "voice";
+      forwarded: boolean;
       voice: NonNullable<TelegramUpdate["message"]["voice"]>;
       idempotencyKey: string;
       receivedAt: number;
@@ -105,6 +106,7 @@ type Payload =
       part: number;
       browserControlUrl?: string;
       actions?: Actions;
+      spoken?: boolean;
       silent?: boolean;
       openPanel?: true;
       validUntil?: number;
@@ -267,6 +269,7 @@ export class PanamaTelegram extends DurableObject {
     }
     kv.delete("pairing");
     kv.delete("erase");
+    kv.delete("voiceReplies");
     for (const [k] of kv.list({ prefix: "button:" })) {
       kv.delete(k);
     }
@@ -399,14 +402,26 @@ export class PanamaTelegram extends DurableObject {
         kv.delete(key);
         message.text = command;
       }
-      const privacyCommand = /^\/(?:export|erase)(?: |$)/u.test(
-        message.text ?? "",
-      );
+      const privacyCommand =
+        /^\/(?:export|erase|files|deletefile|usage)(?: |$)/u.test(
+          message.text ?? "",
+        );
       if (
         !update.action &&
         conversationId &&
         !this.#reservePublicMessage(privacyCommand, now)
       ) {
+        if (link && Number(kv.get("limitNotice") ?? 0) < now) {
+          kv.put("limitNotice", now + minute);
+          kv.put(receipt, now + 2 * day);
+          this.#putJob(
+            "limit",
+            link,
+            messageJob(
+              "Message limit reached. Try in a minute or after midnight UTC for the daily limit. See /usage.",
+            ).payload,
+          );
+        }
         return;
       }
       kv.put(receipt, now + 2 * day);
@@ -422,10 +437,24 @@ export class PanamaTelegram extends DurableObject {
       if (pairing) {
         this.#linkOwner(pairing, update, now);
       } else if (link) {
+        const media = mediaInput(message);
         this.#putJob(`update:${bot}:${id}`, link, {
           ...(message.voice
-            ? { kind: "voice" as const, voice: message.voice }
-            : { kind: "input" as const, text: message.text ?? "" }),
+            ? {
+                kind: "voice" as const,
+                voice: message.voice,
+                forwarded: Boolean(message.forward_origin),
+              }
+            : media
+              ? { kind: "media" as const, media }
+              : {
+                  kind: "input" as const,
+                  text:
+                    message.text === "/start" &&
+                    message.from.language_code?.startsWith("fr")
+                      ? "/start-fr"
+                      : (message.text ?? ""),
+                }),
           idempotencyKey: crypto.randomUUID(),
           receivedAt: now,
         });
@@ -465,6 +494,9 @@ export class PanamaTelegram extends DurableObject {
     const today = utcDay(now);
     const quota = kv.get<{ day: number; count: number }>(key);
     const count = quota?.day === today ? quota.count : 0;
+    if (!privacyCommand && !allowBurst(kv, now)) {
+      return false;
+    }
     if (count >= (privacyCommand ? 10 : publicDailyMessages)) {
       return false;
     }
@@ -645,14 +677,26 @@ export class PanamaTelegram extends DurableObject {
     if (payload.kind === "reply") {
       return this.#readReply(payload, link, signal);
     }
-    if (payload.kind === "voice") {
-      // Persist the transcript as the next job so retries never re-run Whisper.
-      return transcribeVoice(
-        this.env,
-        payload.voice,
-        signal,
-        publicTelegram,
-      ).then((result): NextJob => {
+    if (payload.kind === "voice" || payload.kind === "media") {
+      const conversion =
+        payload.kind === "voice"
+          ? transcribeVoice(
+              this.env,
+              payload.voice,
+              signal,
+              publicTelegram,
+              this.ctx.storage.kv,
+            )
+          : readMedia(
+              this.env,
+              payload.media,
+              signal,
+              publicTelegram,
+              link.conversationId,
+              payload.idempotencyKey,
+              this.ctx.storage.kv,
+            );
+      return conversion.then((result): NextJob => {
         if ("error" in result) {
           return messageJob(result.error);
         }
@@ -660,7 +704,11 @@ export class PanamaTelegram extends DurableObject {
           due: Date.now(),
           payload: {
             kind: "input",
-            text: result.text,
+            text:
+              payload.kind === "voice" && payload.forwarded
+                ? "Telegram attachment · Forwarded voice transcript: " +
+                  result.text
+                : result.text,
             receivedAt: payload.receivedAt,
             idempotencyKey: payload.idempotencyKey,
           },
@@ -668,6 +716,29 @@ export class PanamaTelegram extends DurableObject {
       });
     }
     return this.#runCommand(key, payload, link, signal);
+  }
+
+  async #exportForm(link: Link, signal: AbortSignal) {
+    const client = conversationClient(this.env, link.conversationId);
+    const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
+    const form = new FormData();
+    const json = await exportConversation(
+      client,
+      await agent.exportRecords(),
+      timeout,
+    );
+    if (json === null) {
+      return null;
+    }
+    form.set("chat_id", String(link.chatId));
+    form.set(
+      "document",
+      new Blob([json], { type: "application/json" }),
+      "lava-conversation.json",
+    );
+
+    return form;
   }
 
   async #deliver(
@@ -678,31 +749,30 @@ export class PanamaTelegram extends DurableObject {
     signal: AbortSignal,
   ): Promise<NextJob | undefined> {
     const { kv } = this.ctx.storage;
-    const client = conversationClient(this.env, link.conversationId);
-    const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
-    const form = payload.kind === "export" ? new FormData() : null;
-    if (form) {
-      const json = await exportConversation(
-        client,
-        await agent.exportRecords(),
-        timeout,
-      );
-      if (json === null) {
-        return messageJob("The conversation is too large for a single export.");
-      }
-      form.set("chat_id", String(link.chatId));
-      form.set(
-        "document",
-        new Blob([json], { type: "application/json" }),
-        "lava-conversation.json",
-      );
+    const form =
+      payload.kind === "export" ? await this.#exportForm(link, signal) : null;
+    if (payload.kind === "export" && !form) {
+      return messageJob("The conversation is too large for a single export.");
     }
     signal.throwIfAborted();
     // Telegram send methods have no idempotency key. Do not replay an ambiguous send.
     kv.put(key, { ...job, sending: true });
     await this.ctx.storage.sync();
     if (payload.kind === "message") {
+      if (
+        payload.spoken &&
+        kv.get("voiceReplies") &&
+        (await speakReply(
+          this.env,
+          link.chatId,
+          payload.text,
+          signal,
+          publicTelegram,
+          kv,
+        ).catch(() => false))
+      ) {
+        return undefined;
+      }
       const chunks = telegramTextChunks(payload.text);
       const text = chunks[payload.part];
       if (text) {
@@ -786,7 +856,7 @@ export class PanamaTelegram extends DurableObject {
     if (settlement.outcome !== "completed") {
       if (publicTelegram && isPublicModelBudgetExhausted(settlement.error)) {
         return messageJob(
-          "Lava has reached today’s shared AI limit. Try again after midnight UTC. /help, /memory, and /export still work.",
+          "Lava has reached today’s AI limit. Try again after midnight UTC. /help, /memory, and /export still work.",
         );
       }
       return messageJob(
@@ -828,9 +898,18 @@ export class PanamaTelegram extends DurableObject {
         );
       }
     }
-    return choices(
+    const job = messageJob(
       `${payload.task ? "Scheduled task:\n" : ""}${telegramReplyText(reply.text) || "Lava finished without a visible reply."}`,
     );
+    if (
+      !payload.task &&
+      job.payload.kind === "message" &&
+      !/https?:|\/\w|\d{5}|Telegram attachment/u.test(reply.text) &&
+      reply.text.length < 750
+    ) {
+      job.payload.spoken = true;
+    }
+    return job;
   }
 
   async #menu(
@@ -917,8 +996,49 @@ export class PanamaTelegram extends DurableObject {
         ),
       );
     }
-    if (text === "/help" || text === "/start") {
-      return choices(telegramHelp, [
+    return this.#guide(text, link, agent);
+  }
+  async #guide(
+    text: string,
+    link: Link,
+    agent: DurableObjectStub<ConversationObject>,
+  ) {
+    const hours = quietRequest(text);
+    if (hours) {
+      return messageJob(await agent.quiet(hours.start, hours.end));
+    }
+    if (text.startsWith("/quiet")) {
+      return messageJob(
+        "Use /quiet 22-08 to silence routine alerts at night, or /quiet off.",
+      );
+    }
+    if (text === "/start" || text === "/start-fr") {
+      return choices(
+        welcome(text === "/start-fr"),
+        startActions(text === "/start-fr"),
+      );
+    }
+    if (text === "/usage") {
+      return messageJob(
+        usageText(
+          await agent.usage(),
+          usageToday(this.ctx.storage.kv),
+          publicTelegram,
+          publicDailyMessages,
+        ),
+      );
+    }
+    if (text === "/voice on" || text === "/voice off") {
+      const on = text.endsWith("on");
+      this.ctx.storage.kv.put("voiceReplies", on);
+      return messageJob(
+        on
+          ? "Voice replies enabled for short answers in English and Spanish. Other replies use text."
+          : "Text replies enabled.",
+      );
+    }
+    if (text === "/help") {
+      return choices(guide, [
         [
           { label: "🧠 Mémoire", command: "/memory" },
           { label: "⏰ Alarmes", command: "/alarms" },
@@ -983,12 +1103,48 @@ export class PanamaTelegram extends DurableObject {
     payload: Extract<Payload, { kind: "input" }>,
     link: Link,
     signal: AbortSignal,
-  ): Promise<NextJob> {
+  ): Promise<NextJob | undefined> {
     const { kv } = this.ctx.storage;
     const client = conversationClient(this.env, link.conversationId);
     const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
+
+    let { text } = payload;
+    if (/^\/(?:file|files|deletefile)(?:\s|$)/u.test(text)) {
+      const answer = await mediaCommand(
+        this.env,
+        link.conversationId,
+        text,
+        signal,
+        publicTelegram,
+        kv,
+      );
+      if (!answer?.startsWith("Telegram attachment · ")) {
+        return messageJob(
+          answer ?? "Use /files, /file ID question or /deletefile ID.",
+        );
+      }
+      text = answer;
+    }
+    if (
+      (!text.startsWith("/") && !text.startsWith("Telegram attachment · ")) ||
+      /^\/lava-(?:confirm|keep)-day /u.test(text)
+    ) {
+      const reviewed = await agent.reviewWork(text);
+      if (reviewed) {
+        const preview = previewButtons(reviewed);
+        return preview
+          ? choices(preview.text, preview.actions, Date.now() + 5 * minute)
+          : messageJob(reviewed);
+      }
+    }
+    if (
+      /^\/browser (?:screenshot|download|upload|tabs|tab|remember|forget|restore)\b/u.test(
+        text,
+      )
+    ) {
+      return this.#browserUtility(key, text, agent, link, signal);
+    }
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(7_000)]);
-    const { text } = payload;
     const menu =
       (await this.#menu(payload, link, agent)) ??
       (await this.#lists(text, agent, client, timeout));
@@ -997,7 +1153,7 @@ export class PanamaTelegram extends DurableObject {
     }
     if (text === "/export") {
       return messageJob(
-        "The export contains your Lava conversation, notes, alarms, and to-dos. To send a copy to Telegram, use /export confirm.",
+        "The export contains your Lava conversation, notes, alarms, missions and to-dos. It excludes vault entries, login sessions and media files. To send a copy to Telegram, use /export confirm.",
       );
     }
     if (text === "/export confirm") {
@@ -1011,7 +1167,7 @@ export class PanamaTelegram extends DurableObject {
         version: link.version,
       });
       return messageJob(
-        `To erase your Lava conversation, notes, to-dos, and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
+        `To erase your Lava conversation, notes, vault, stored files, to-dos, routines and alarms, send /erase ${code} within five minutes. This does not delete your Telegram history.`,
       );
     }
     if (text.startsWith("/erase ")) {
@@ -1042,6 +1198,46 @@ export class PanamaTelegram extends DurableObject {
       due: Date.now(),
       payload: { kind: "reply", submissionId: receipt.submissionId },
     };
+  }
+
+  async #browserUtility(
+    key: string,
+    text: string,
+    agent: DurableObjectStub<ConversationObject>,
+    link: Link,
+    signal: AbortSignal,
+  ) {
+    const upload = /^\/browser upload \d+ ([0-9a-f-]{36}) /u.exec(text);
+    const file = upload?.[1]
+      ? await getMediaFile(this.env, link.conversationId, upload[1])
+      : undefined;
+    if (upload && !file) {
+      return messageJob("File not found. See /files.");
+    }
+    signal.throwIfAborted();
+    const kv = this.ctx.storage.kv;
+    const job = kv.get<Job>(key);
+    if (!job || !this.#acceptsLink(link)) {
+      return undefined;
+    }
+    kv.put(key, { ...job, sending: true });
+    await this.ctx.storage.sync();
+    try {
+      const result = await agent.browserUtility(text, file);
+      if (result.file && !signal.aborted && this.#acceptsLink(link)) {
+        const sent = await sendFile(this.env, link.chatId, result.file, signal);
+        return sent
+          ? undefined
+          : messageJob(
+              "Could not verify file delivery. Check the chat before retrying.",
+            );
+      }
+      return messageJob(result.text ?? result.status);
+    } catch {
+      return messageJob(
+        "I couldn’t verify the browser action. Check the page before trying again.",
+      );
+    }
   }
 
   async #browserCommand(
@@ -1168,9 +1364,12 @@ export class PanamaTelegram extends DurableObject {
       if (!kv.get(key)) {
         return messageJob("Erasure was canceled.");
       }
+      await eraseMedia(this.env, link.conversationId);
       await this.env.FLUE_ASSISTANT_AGENT.getByName(
         link.conversationId,
       ).eraseConversation();
+      kv.delete("voiceReplies");
+      kv.delete("lava-usage");
       if (kv.get(key)) {
         for (const [other] of kv.list({ prefix: jobPrefix })) {
           if (other !== key) {
@@ -1184,7 +1383,7 @@ export class PanamaTelegram extends DurableObject {
         kv.put("link", { ...link, linkedAt: Date.now() });
       }
       return messageJob(
-        "Erased your Lava conversation, notes, to-dos, and alarms. Telegram history remains.",
+        "Erased your Lava conversation, notes, vault, stored files, to-dos, routines and alarms. Telegram history remains.",
       );
     } catch {
       return messageJob("Couldn’t confirm erasure. Use /erase to try again.");

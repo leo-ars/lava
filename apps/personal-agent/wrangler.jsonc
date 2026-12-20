@@ -16,6 +16,9 @@
   "upload_source_maps": true,
   "keep_vars": true,
   "ai": { "binding": "AI" },
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "lava-private-media-v1" },
+  ],
   "browser": { "binding": "BROWSER" },
   "vars": {
     "LOCAL_DEMO": "off",
@@ -32,6 +35,7 @@
   ],
   "secrets": {
     "required": [
+      "BROWSER_SESSION_KEY",
       "ACCESS_TEAM_DOMAIN",
       "ACCESS_AUDIENCE",
       "OWNER_EMAIL",

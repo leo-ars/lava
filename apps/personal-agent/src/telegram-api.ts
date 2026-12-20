@@ -56,10 +56,12 @@ const telegramIdentity = z
   .int()
   .positive()
   .max(2 ** 52 - 1);
-const voiceNote = z.object({
+const telegramFile = z.object({
   file_id: z.string().min(1).max(512),
-  duration: z.number().int().nonnegative(),
   file_size: z.number().int().positive().optional(),
+});
+const voiceNote = telegramFile.extend({
+  duration: z.number().int().nonnegative(),
 });
 export type VoiceNote = z.infer<typeof voiceNote>;
 
@@ -77,11 +79,36 @@ export const telegramUpdate = z.object({
       message_id: z.number().int().positive().optional(),
       date: z.number().int().nonnegative(),
       chat: z.object({ id: telegramIdentity, type: z.literal("private") }),
-      from: z.object({ id: telegramIdentity, is_bot: z.literal(false) }),
+      from: z.object({
+        id: telegramIdentity,
+        is_bot: z.literal(false),
+        language_code: z.string().max(32).optional(),
+      }),
       text: z.string().trim().min(1).max(8_000).optional(),
       voice: voiceNote.optional(),
+      caption: z.string().trim().max(2048).optional(),
+      photo: z.array(telegramFile).min(1).max(16).optional(),
+      document: telegramFile
+        .extend({ mime_type: z.string().max(128).optional() })
+        .optional(),
+      location: z
+        .object({
+          latitude: z.number().min(-90).max(90),
+          longitude: z.number().min(-180).max(180),
+        })
+        .optional(),
+      // Discard the original sender and all other forwarding metadata.
+      forward_origin: z.object({}).optional(),
     })
-    .refine(({ text, voice }) => Boolean(text) !== Boolean(voice)),
+    .refine(
+      ({ text, voice, photo, document, location }) =>
+        [text, voice, photo, document, location].filter(Boolean).length === 1,
+    )
+    .transform((message) =>
+      message.forward_origin && message.text
+        ? { ...message, text: "Forwarded text: " + message.text }
+        : message,
+    ),
 });
 export type TelegramUpdate = z.infer<typeof telegramUpdate>;
 
@@ -134,6 +161,8 @@ export async function telegramCall(
     | "setWebhook"
     | "sendChatAction"
     | "sendMessage"
+    | "sendPhoto"
+    | "sendVoice"
     | "sendDocument",
   data:
     | FormData

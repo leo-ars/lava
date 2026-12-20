@@ -47,9 +47,7 @@ const fixture =
     : undefined;
 const modelBinding = fixture?.demoModel ?? env.AI;
 const provider = cloudflareBindingProvider({
-  binding: publicTelegram
-    ? publicModelBinding(env, modelBinding)
-    : modelBinding,
+  binding: publicModelBinding(env, modelBinding, publicTelegram),
   gateway: false,
 });
 setProvider({

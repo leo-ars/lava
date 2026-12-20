@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 import { telegramCall, telegramToken, type VoiceNote } from "./telegram-api.ts";
+import { reserveMedia } from "./usage.ts";
 
 const maxBytes = 4 * 1024 * 1024;
 const file = z.object({
@@ -13,6 +14,7 @@ export async function transcribeVoice(
   voice: VoiceNote,
   signal: AbortSignal,
   guest: boolean,
+  kv?: DurableObjectStorage["kv"],
 ): Promise<{ text: string } | { error: string }> {
   if (voice.duration > 120 || (voice.file_size ?? 0) > maxBytes) {
     return {
@@ -52,10 +54,7 @@ export async function transcribeVoice(
     if (audio.toString("ascii", 0, 4) !== "OggS") {
       throw new Error("Invalid audio");
     }
-    if (
-      guest &&
-      !(await env.PUBLIC_MODEL_BUDGET.getByName("daily").reserve())
-    ) {
+    if (!(await reserveMedia(env, guest, kv, "voice"))) {
       return {
         error:
           "Lava’s daily AI limit has been reached. Try again after midnight UTC.",

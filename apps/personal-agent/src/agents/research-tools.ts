@@ -2,23 +2,22 @@ import { useInstruction, useTool } from "@flue/runtime";
 import { env } from "cloudflare:workers";
 import * as v from "valibot";
 import { readPublicPage } from "../browser.ts";
+import { reserveUsage } from "../public-model-budget.ts";
 import { searchPublicWeb } from "../search.ts";
-import { publicTelegram } from "../telegram-api.ts";
 
 export async function runResearch(
   command: "search" | "read",
   input: string,
   signal?: AbortSignal,
+  missionId?: string,
+  sql?: Parameters<typeof reserveUsage>[3],
 ) {
   signal?.throwIfAborted();
-  if (
-    publicTelegram &&
-    !(await env.PUBLIC_MODEL_BUDGET.getByName("daily").reserveResearch())
-  ) {
+  if (!(await reserveUsage("web", missionId, undefined, sql))) {
     return {
       status: "limited",
       message:
-        "The public bot has reached its shared web request limit for today. Try again after midnight UTC.",
+        "Lava has reached a web request limit for today. Try again after midnight UTC.",
     };
   }
   signal?.throwIfAborted();

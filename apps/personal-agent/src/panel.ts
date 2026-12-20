@@ -40,6 +40,18 @@ const id = z.uuid();
 export const panelAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("view") }),
   z.object({
+    op: z.literal("fill"),
+    origin: z
+      .string()
+      .max(260)
+      .refine((value) => {
+        const url = URL.parse(value);
+        return url?.protocol === "https:" && !url.port && url.origin === value;
+      }),
+    login: z.string().min(1).max(512),
+    secret: z.string().min(1).max(1024),
+  }),
+  z.object({
     op: z.literal("edit"),
     label: z.string().min(1).max(500),
     note: z.string().trim().min(1).max(500),

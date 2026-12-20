@@ -45,6 +45,7 @@ interface ScriptBinding {
       library: "playwright";
       timeout: number;
       sessionId: string;
+      targetId?: string;
     },
   ): Promise<Response>;
 }
@@ -76,18 +77,20 @@ const browserProgram = String.raw`
       if (!element.getClientRects().length || element.matches(':disabled,[aria-disabled="true"]')) continue;
       const tag = element.localName;
       const type = element.getAttribute("role") ?? element.type ?? tag;
-      if (type === "hidden" || type === "file") continue;
+      if (type === "hidden") continue;
       const label = clean(element.getAttribute("aria-label") || [...(element.labels ?? [])].map(l => l.innerText).join(" ") ||
         element.getAttribute("placeholder") || element.innerText || element.getAttribute("name") || element.getAttribute("title") || (type === "submit" ? element.value : "") || "", 180);
-      const sensitive = login && (tag === "input" || tag === "textarea" || element.isContentEditable) ||
+      const address = tag === "a" ? element.href :
+        element.type === "submit" && element.form ? (element.hasAttribute("formaction") ? element.formAction : element.form.action) : "";
+      const destination = address ? URL.parse(address, location.href) : null;
+      const unsafe = Boolean(address && (!destination || destination.protocol!=="https:" ||
+        destination.username || destination.password || destination.port));
+      const sensitive = unsafe || login && (tag === "input" || tag === "textarea" || element.isContentEditable) ||
         /password|one.time.code|passcode|card.number|cvv|cvc|cc-|security.code|secret|recovery.code/i.test(
           [type, label, element.name, element.autocomplete].join(" "));
-      const address = tag === "a" ? element.href :
-        type === "submit" && element.form ? (element.getAttribute("formaction") ? element.formAction : element.form.action) : "";
-      const destination = address ? new URL(address, location.href) : null;
       const visible = {
         index, tag, type, label, sensitive,
-        ...(destination?.protocol === "https:" ? {destination: destination.origin + destination.pathname} : {}),
+        ...(!unsafe && destination ? {destination: destination.origin + destination.pathname} : {}),
         options: tag === "select" && !sensitive
           ? [...element.options].filter(option => !option.disabled).slice(0, 40)
             .map(option => ({label: clean(option.label, 120), value: option.value.slice(0, 200)}))
@@ -131,7 +134,9 @@ const browserProgram = String.raw`
   await context.route("**/*", route);
   try {
     if (step.kind === "open") {
-      const reply = await page.goto(step.url, {waitUntil: "domcontentloaded", timeout: 7000});
+      const navigate = () => page.goto(step.url, {waitUntil: "domcontentloaded", timeout: 4500});
+      let reply = await navigate();
+      if ([502,503,504].includes(reply?.status()) && page.url()===step.url && checkHost(page.url())) reply=await navigate();
       if (!reply?.ok() || !checkHost(page.url())) return {status:"blocked"};
     } else if (!checkHost(page.url())) {
       return {status:"blocked"};
@@ -150,6 +155,9 @@ const browserProgram = String.raw`
     }
     if (step.click !== undefined) {
       if (!checkHost(page.url())) return {status:"blocked"};
+      const before = current.controls.find(item=>item.index===step.click);
+      const after = (await snapshot()).controls.find(item=>item.index===step.click);
+      if(!before || before.sensitive || JSON.stringify(after)!==JSON.stringify(before))return {status:"blocked"};
       await targets[step.click].click({timeout: 3500});
       await page.waitForLoadState("domcontentloaded", {timeout: 2000}).catch(() => {});
     }
@@ -160,7 +168,7 @@ const browserProgram = String.raw`
 
 export async function runBrowserStep(
   binding: object,
-  session: { id: string; hosts: string[] },
+  session: { id: string; hosts: string[]; targetId?: string | undefined },
   step: BrowserStep,
 ) {
   if (!supportsBrowserScript(binding)) {
@@ -171,13 +179,27 @@ export async function runBrowserStep(
     const hosts = ${JSON.stringify(session.hosts)};
     ${browserProgram}
   }`;
-  const result = await binding
-    .script(code, {
-      library: "playwright",
-      timeout: 12_000,
-      sessionId: session.id,
-    })
-    .catch(() => undefined);
+  const request = async () => {
+    try {
+      return await binding.script(code, {
+        library: "playwright",
+        timeout: 12_000,
+        sessionId: session.id,
+        ...(session.targetId ? { targetId: session.targetId } : {}),
+      });
+    } catch {
+      return undefined;
+    }
+  };
+  let result = await request();
+  // Only inspection is safe to replay. The first call may have finished even when its response was lost.
+  if (
+    step.kind === "inspect" &&
+    (!result || [502, 503, 504].includes(result.status))
+  ) {
+    await result?.body?.cancel();
+    result = await request();
+  }
   if (!result) {
     return { status: "unavailable" as const, reason: "script_request" };
   }
@@ -222,7 +244,7 @@ export function browserOpenReply(result: {
     case "another_site":
       return "Another site is open. Send /browser close before opening a different site.";
     case "browser_limit":
-      return "Today's shared browser limit has been reached. Try again after midnight UTC.";
+      return "Today's browser limit has been reached. Try again after midnight UTC.";
     case "handoff":
       return "Close Live View and send /browser resume first.";
     case "invalid_url":

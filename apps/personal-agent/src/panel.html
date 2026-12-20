@@ -171,6 +171,8 @@
       const auth = new URLSearchParams(location.hash.slice(1)).get(
         "tgWebAppData",
       );
+      if (auth)
+        history.replaceState(null, "", location.pathname + location.search);
       const ready = () => {
         window.TelegramWebviewProxy?.postEvent("web_app_ready", "{}");
         if (parent !== window)
@@ -222,6 +224,15 @@
             redirect: "error",
           });
           if (!r.ok) throw Error();
+          if (action.op === "fill") {
+            const { fill } = await r.json();
+            draw();
+            notice.textContent =
+              fill === "filled"
+                ? "Champs remplis. Envoie /browser, vérifie le site et valide la connexion toi-même. Puis /browser resume."
+                : "Remplissage impossible. Vérifie le domaine et utilise /browser pour te connecter, puis /browser resume.";
+            return;
+          }
           state = await r.json();
           notice.textContent = "";
           draw();
@@ -299,7 +310,13 @@
               r.text,
               (r.paused ? "En pause" : "Prochain passage · " + date(r.next)) +
                 "\n" +
-                (r.url || "Rappel récurrent"),
+                (r.url ||
+                  r.query ||
+                  (r.proactive
+                    ? "Suggestions"
+                    : r.briefing
+                      ? "Briefing"
+                      : "Rappel récurrent")),
             );
             for (const [label, action] of [
               [r.paused ? "Reprendre" : "Pause", r.paused ? "resume" : "pause"],
@@ -318,7 +335,18 @@
         }
         if (tab === "Mémoire") {
           for (const m of notes) {
-            const item = card(m.label, m.note);
+            const section = {
+              profile: "Profil",
+              preferences: "Préférences",
+              projects: "Projets",
+              history: "Historique",
+            }[m.category];
+            const item = card(
+              [section, m.label].filter(Boolean).join(" · "),
+              m.note,
+            );
+            if (m.expiresAt)
+              el("small", "Expire le " + date(m.expiresAt), item);
             button(item, "Modifier", () => {
               const f = input(item, "Note");
               f.value = m.note;
@@ -346,7 +374,11 @@
           button(
             card(
               "Nuits calmes",
-              "Notifications de missions sans son entre 22 h et 8 h. Les alarmes ponctuelles restent sonores.",
+              "Notifications de missions sans son entre " +
+                (settings.quietStart ?? 22) +
+                " h et " +
+                (settings.quietEnd ?? 8) +
+                " h. Modifie cette plage avec /quiet 22-08 dans Telegram. Les alarmes ponctuelles restent sonores.",
             ),
             mute ? "Désactiver" : "Activer",
             () => request({ op: "quiet", value: mute ? "off" : "on" }),
@@ -411,6 +443,9 @@
             const u = new URL(site.value);
             if (
               u.protocol !== "https:" ||
+              u.username ||
+              u.password ||
+              u.port ||
               !user.value ||
               !pwd.value ||
               pass.value.length < 14 ||
@@ -486,6 +521,23 @@
                   }
                 });
               }
+              const lockedAt = Date.now() + 30000;
+              button(item, "Remplir dans le navigateur", async () => {
+                if (
+                  !confirm(
+                    "Envoyer une seule fois les identifiants déchiffrés via le Worker au formulaire de " +
+                      host +
+                      " ? Le site pourra les lire immédiatement. Aucun envoi automatique du formulaire.",
+                  )
+                )
+                  return;
+                if (!item.isConnected || Date.now() > lockedAt) {
+                  draw();
+                  return;
+                }
+                draw();
+                await request({ op: "fill", origin: host, login, secret });
+              });
               button(item, "Verrouiller", draw);
               setTimeout(() => {
                 if (item.isConnected) draw();

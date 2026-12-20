@@ -9,7 +9,25 @@ Send a Telegram voice note (Ogg/Opus, up to 2 minutes and 4 MiB) for a text repl
 - Say `Remember flights: I prefer direct flights.` Use the same label to update a note. Use `/memory` to list notes and `Forget flights` to remove one.
 - Ask for a to-do or reminder in plain language. Use `/alarms` to list reminders and `/cancel` with the alarm ID to cancel one. Scheduled AI work is available to the linked owner.
 - Ask Lava to search, read a page, navigate a website, or prepare a form. Review the destination, values, and terms before tapping Confirm or sending the exact approval command. If the result is uncertain, check the site before retrying.
-- Use `/export confirm` to receive the conversation, notes, to-dos, and alarms as JSON. Use `/erase` and the confirmation it returns to erase Lava data and close the browser. Telegram retains its own history.
+- Use `/export confirm` to receive the conversation, notes, to-dos, routines and alarms as JSON. Use `/erase` and the confirmation it returns to erase Lava data and close the browser. Telegram retains its own history.
+
+## Conversations and missions
+
+Try “Move that to Friday” or “Do the same every Monday” immediately after creating a reminder. A single recent change is the reference. If several things changed, name the item. “Cancel everything scheduled for tomorrow” previews affected work in the account time zone. Confirm within five minutes to skip that day only. New or moved items invalidate approval.
+
+Saved notes support profile, preference and project categories. Lava can search relevant notes by meaning and retrieve recent completed work as history. “Remember for 2 days: trip: I am in Lyon” creates temporary memory. Expiry excludes the note from recall and clears it on the next memory access. The original conversation remains until erasure.
+
+Ask for daily, weekday, weekly or monthly checks. A monthly check skips months without that calendar day. Include a public URL or public search terms in the request. Examples include “Every Monday morning send me a digest of Cloudflare Workers releases” and “Check this page every day and tell me when the price drops below €300”. Page comparisons use excerpts. Search results are deduplicated and can be filtered by price or literal text. They depend on public indexing, so availability and fares need checking with the source. A transient failure gets one retry five minutes later.
+
+Ask for a daily check-in to get occasional preparation suggestions for upcoming meetings and unfinished work. A daily briefing also includes these suggestions. Use `/quiet 22-08` for silent routine notifications or `/quiet off` to disable. One-time alarms remain audible subject to Telegram settings.
+
+## Media
+
+Send JPEG, PNG, WebP or a text PDF up to 4 MiB. Add a caption to ask a question or send a receipt for a draft expense breakdown. Verify extracted amounts and dates. A shared location is rounded to three decimal places. Forwarded text and attachments are analyzed without access to action tools. Request any follow-up action in a separate message.
+
+Successful uploads are stored privately in R2 for 30 days, up to 20 files per account. Use `/files`, `/file ID question` or `/deletefile ID`. Chat history can include extracted text, even after file deletion. Erasing Lava removes the account's stored media. The JSON export excludes binary files, vault entries and saved sessions.
+
+Use `/voice on` for short spoken replies in English or Spanish, and `/voice off` for text. Other languages and many messages containing links or sensitive data fall back to text. Lava does not persist incoming or generated audio. Telegram retains its own copies.
 
 ## Personal dashboard
 
@@ -17,7 +35,7 @@ Send `/panel` in a private Telegram chat. The Mini App verifies signed Telegram 
 
 Try “Je préfère le train. Il faut que je pense à appeler le dentiste demain à 9 heures.” Check saved notes and alarms in the dashboard. For recurring checks, try “Surveille https://example.com tous les jours à 9 h et préviens-moi si la page change.” Use `/missions` to pause, resume or stop checks. Public pages must work without sign-in or query parameters. Checks consume shared guest quotas. A price alert requires one unambiguous price.
 
-The optional vault encrypts logins locally using AES-GCM with a key derived from your passphrase. Only ciphertext and associated metadata go to account storage. Keep the passphrase safe. Lava cannot recover it or sign in automatically. Copy credentials only on a trusted device and clear the clipboard after use. Never send secrets via chat. Enter payment details directly on the merchant site. The vault is excluded from chat exports.
+The optional vault encrypts logins locally using AES-GCM with a key derived from your passphrase. Only ciphertext and associated metadata go to account storage. Keep the passphrase safe. Lava cannot recover the passphrase. To autofill a matching HTTPS login form, unlock the entry, review the origin and authorize a one-time transfer. The decrypted login passes through the Worker to Chromium. The site can read it immediately. Use Live View to check and submit the login yourself. Copy credentials only on a trusted device and clear the clipboard after use. Never send secrets via chat. Enter payment details directly on the merchant site. The vault is excluded from chat exports.
 
 ## Browser takeover
 
@@ -25,9 +43,15 @@ Ask Lava to open the site or send `/browser open https://example.com` for a dire
 
 There is no web chat or Telegram Login registration. The link grants access to the current browser session, so keep it private. Browser sessions expire after eight minutes idle or 15 minutes total.
 
+For multiple pages use `/browser tabs` and `/browser tab N`. Request a screenshot with `/browser screenshot`, a same-origin download with `/browser download N` or an upload with `/browser upload N FILE_ID https://example.com`. Use the link or input index from the current page. Upload makes the file immediately accessible to that site. Browser transfers are limited to supported images and PDFs up to 3 MiB.
+
+Use `/browser remember https://example.com` to save eligible Secure, HttpOnly host cookies for one origin, encrypted per account for up to 24 hours. Open the origin in a new browser session and type `/browser restore https://example.com`, then reload. Use `/browser forget` to remove the saved profile and `/browser close` to close the active session. Some sites require a fresh sign-in.
+
 ## Deployment
 
 The gateway is `personal-agent`; `panama-public` is reachable only through its service binding. Keep these Worker and Durable Object names when upgrading an existing deployment.
+
+Create two private R2 buckets matching the MEDIA bindings. Set a lifecycle rule deleting objects after 30 days in each. Set an independent random BROWSER_SESSION_KEY secret of at least 32 bytes for each Worker. Preserve these keys across deployments. Rotation invalidates saved login sessions.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and store its token in Cloudflare Secrets Store with the Workers scope. In both Wrangler configs, set `TELEGRAM_BOT_USERNAME` (without `@`) and the `secret_name` to match your bot and store entry. Configure the gateway’s `ACCESS_TEAM_DOMAIN`, `ACCESS_AUDIENCE`, `OWNER_EMAIL`, and a randomly generated `TELEGRAM_WEBHOOK_SECRET` as Worker secrets.
 2. Run `pnpm turbo run check-types test build deploy:check --filter=personal-agent`. To build for deployment, set `LAVA_BROWSER_CONTROL_ORIGIN` to the gateway’s HTTPS origin, `LAVA_TELEGRAM_WEBHOOK_ORIGIN` to a separate HTTPS custom domain, and `LAVA_TELEGRAM_STORE_ID` to your Secrets Store ID. Run `pnpm --filter=personal-agent run build:public` and `pnpm --filter=personal-agent run build` with those variables.
@@ -37,4 +61,6 @@ The gateway is `personal-agent`; `panama-public` is reachable only through its s
 
 For owner pairing or recovery, `/api/telegram` remains an Access-protected management endpoint. POST on the gateway origin to start pairing, then open the returned Telegram link within five minutes. DELETE disconnects. Keep access limited to the existing owner and preserve the Access audience and subject.
 
-Guest limits are 40 messages and 10 additional privacy commands per account per UTC day. Guests share 100 model calls, 10 research requests, and 10 new browser sessions per UTC day.
+Use `/usage` for daily counters and per-mission usage. Text generation costs are estimates from token counts at $0.30 per million input and $1.20 per million output tokens. Missing usage uses estimated input and the reserved output ceiling. Media, browser and research charges are not included.
+
+Guests can send 8 messages per minute and 40 messages plus 10 privacy commands per UTC day. Per-account daily limits are 25 chat model calls, 5 memory searches with embeddings, 4 web requests, 3 browser sessions, 4 images, 4 PDFs, 8 transcriptions and 8 spoken replies. A guest can keep three routines, the owner twenty. Guests share 100 model calls, 10 research requests, and 10 new browser sessions per UTC day.
