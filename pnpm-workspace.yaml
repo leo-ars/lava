@@ -48,6 +48,7 @@ catalog:
   cf: 1.0.0-beta.24
   cspell: ^10.4.0
   eslint-plugin-better-tailwindcss: ^4.10.0
+  fflate: 0.8.3
   happy-dom: ^21.0.4
   hono: ^4.13.16
   jose: 6.2.13

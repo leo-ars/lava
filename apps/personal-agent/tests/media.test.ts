@@ -1,4 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { photoQuery } from "../src/context-links.ts";
+import { findPhoto, saveMedia, getReport } from "../src/media-store.ts";
 import {
   readMedia,
   mediaInput,
@@ -349,4 +351,45 @@ test("a photo without a caption uses the Telegram language and retains the visua
     }),
     expect.anything(),
   );
+});
+
+test("Recall an Italian restaurant by photo after four weeks, then lose the index on removal or expiry", async () => {
+  const { env, run, read, files } = setup();
+  run.mockResolvedValue({
+    choices: [{ message: { content: "Restaurant italien Trattoria Bella" } }],
+  });
+  const text =
+    "Tu te souviens du restaurant italien que je t'avais montré en photo le mois dernier ?";
+  expect(photoQuery(text)).toBe(true);
+  await read();
+  const [photo] = files.values();
+  if (!photo) {
+    throw new Error("Photo missing");
+  }
+  photo.uploaded = new Date(Date.now() - 28 * 86400000);
+  expect(await findPhoto(env, user, text)).toBe(id);
+  expect(await findPhoto(env, "other", text)).toBeUndefined();
+  expect(await findPhoto(env, user, "photo de vélo")).toBeUndefined();
+  photo.uploaded = new Date(Date.now() - 31 * 86400000);
+  expect(await findPhoto(env, user, text)).toBeUndefined();
+  expect(files.size).toBe(0);
+});
+
+test("Generated reports stay tenant scoped and cannot masquerade as an image upload", async () => {
+  const { env } = setup();
+  const data = new TextEncoder().encode("Lava,400");
+  await saveMedia(
+    env,
+    user,
+    id,
+    { mime: "text/csv", data },
+    signal,
+    undefined,
+    "csv",
+  );
+  expect((await getReport(env, user, id))?.name).toBe("lava.csv");
+  expect(await getReport(env, "other", id)).toBeUndefined();
+  expect(await getMediaFile(env, user, id)).toBeUndefined();
+  await mediaCommand(env, user, "/deletefile " + id, signal, true);
+  expect(await getReport(env, user, id)).toBeUndefined();
 });

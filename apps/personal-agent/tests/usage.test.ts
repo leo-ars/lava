@@ -126,3 +126,19 @@ test("usage reports the current guest message count without message bodies", () 
     "Messages 0/40",
   );
 });
+
+test("Only an in-progress five-source comparison has a fifth slot within the shared ceiling", async () => {
+  const { kv, env, shared } = setup();
+  const id = crypto.randomUUID();
+  await Promise.all(
+    Array.from({ length: 4 }, () =>
+      account(env, true, kv, "web", id, undefined, 5),
+    ),
+  );
+  expect(
+    await account(env, true, kv, "web", crypto.randomUUID(), undefined, 5),
+  ).toBe(false);
+  expect(await account(env, true, kv, "web", id, undefined, 5)).toBe(true);
+  expect(await account(env, true, kv, "web", id, undefined, 5)).toBe(false);
+  expect(shared).toHaveBeenCalledTimes(5);
+});

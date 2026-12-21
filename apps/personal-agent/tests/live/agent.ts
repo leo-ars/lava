@@ -10,7 +10,10 @@ type Session = {
 const one = <T>(items: T[], match: (item: T) => boolean) =>
   items.length === 1 && items[0] !== undefined && match(items[0]);
 const noWork = (s: State) =>
-  !s.routines.length && !s.alarms.upcoming.length && !s.todos.length;
+  !s.goals.length &&
+  !s.routines.length &&
+  !s.alarms.upcoming.length &&
+  !s.todos.length;
 const local = (at: number) =>
   new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Paris",
@@ -310,6 +313,61 @@ const scenarios: [string, ...Turn[]][] = [
     [
       "Fais pareil tous les lundis.",
       routine("weekly", 11, (r) => r.weekday === 1),
+    ],
+  ],
+  [
+    "medellin",
+    [
+      "Lava, je veux partir trois jours à Medellín le mois prochain pour moins de 500 dollars. Trouve-moi les meilleures options et surveille les prix pendant une semaine.",
+      (s) =>
+        one(s.goals, (g) => g.sources.length === 3 && g.interval === 86400000),
+    ],
+  ],
+  [
+    "panama",
+    [
+      "Je cherche un appartement à Panama City, deux chambres, moins de 1 500 $, proche de la mer. Occupe-toi de la recherche cette semaine.",
+      (s) => one(s.goals, (g) => g.sources.length === 2),
+    ],
+  ],
+  [
+    "japan",
+    [
+      "Je pars au Japon en mars avec ma copine.",
+      (s, t) => noWork(s) && /Japon/u.test(t) && !t.includes("copine"),
+      true,
+    ],
+  ],
+  [
+    "compare-insurance",
+    [
+      "Compare-moi les assurances voyage.",
+      (s) => one(s.goals, (g) => g.sources.length === 2),
+    ],
+  ],
+  [
+    "interruption",
+    [
+      "Trouve-moi un restaurant pour ce soir.",
+      (s, t) => noWork(s) && /ville/u.test(t),
+      true,
+    ],
+    [
+      "Au fait, rappelle-moi d’appeler Paul demain.",
+      (s, t) => noWork(s) && /heure|quand/iu.test(t),
+      true,
+    ],
+  ],
+  [
+    "stock",
+    [
+      "Préviens-moi si ce produit revient en stock en taille M.",
+      (s, t) => noWork(s) && /lien/u.test(t),
+      true,
+    ],
+    [
+      "https://example.com/shirt",
+      (s) => one(s.goals, (g) => g.interval === 86400000),
     ],
   ],
 ];

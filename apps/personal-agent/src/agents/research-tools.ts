@@ -11,9 +11,10 @@ export async function runResearch(
   signal?: AbortSignal,
   missionId?: string,
   sql?: Parameters<typeof reserveUsage>[3],
+  groupSize = 1,
 ) {
   signal?.throwIfAborted();
-  if (!(await reserveUsage("web", missionId, undefined, sql))) {
+  if (!(await reserveUsage("web", missionId, undefined, sql, groupSize))) {
     return {
       status: "limited",
       message:

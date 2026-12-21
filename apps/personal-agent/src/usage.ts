@@ -113,10 +113,19 @@ export async function account(
   kind: Kind,
   mission?: string,
   tokens?: Tokens,
+  groupSize = 1,
 ) {
   const day = utcDay();
   const current = store && usageToday(store, day);
-  if (current && guest && current.total[kind] >= limits[kind]) {
+  // A single five-source comparison can finish while the shared budget has room.
+  const extra =
+    kind === "web" &&
+    groupSize === 5 &&
+    mission &&
+    current?.missions[mission]?.web === 4
+      ? 1
+      : 0;
+  if (current && guest && current.total[kind] >= limits[kind] + extra) {
     return false;
   }
   if (current) {
@@ -125,13 +134,14 @@ export async function account(
   }
   if (guest) {
     const budget = env.PUBLIC_MODEL_BUDGET.getByName("daily");
+    const personal = current ? current.total[kind] - 1 : 0;
     let allowed: boolean;
     if (kind === "browser") {
-      allowed = await budget.reserveBrowser();
+      allowed = await budget.reserveBrowser(personal);
     } else if (kind === "web") {
-      allowed = await budget.reserveResearch();
+      allowed = await budget.reserveResearch(personal);
     } else {
-      allowed = await budget.reserve();
+      allowed = await budget.reserve(personal);
     }
     if (!allowed || day !== utcDay()) {
       if (store) {
@@ -253,7 +263,7 @@ export function usageText(
 ) {
   function count(kind: Kind) {
     const calls = agent.total[kind] + media.total[kind];
-    return guest ? `${calls}/${limits[kind]}` : String(calls);
+    return guest ? `${calls}/${Math.max(calls, limits[kind])}` : String(calls);
   }
   return [
     "Usage du jour · UTC",

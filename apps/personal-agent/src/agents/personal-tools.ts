@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import * as v from "valibot";
 import { settings, routines, safeQuery } from "../routines.ts";
 import { recentFocus, rememberFocus } from "../work-focus.ts";
+import { registerGoals } from "./goal-tools.ts";
 import { registerMemoryTools } from "./memory-tools.ts";
 
 const frequency = v.picklist(["daily", "weekdays", "weekly", "monthly"]);
@@ -63,6 +64,7 @@ export function registerPersonal(sql: Sql, name: string, source: string) {
     ].join(" "),
   );
   registerMemoryTools(sql, source);
+  registerGoals(sql, name, source);
   useTool({
     name: "list_routines",
     description:

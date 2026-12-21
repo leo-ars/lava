@@ -5,13 +5,13 @@ import { mailKey } from "../mail.ts";
 import { publicTelegram, telegramBridge } from "../telegram-api.ts";
 
 export function registerMail(name: string, source: string) {
-  useInstruction(
-    "Lava has no Gmail or personal inbox access. /email shows your agent address and verifies your personal CC. /inbox lists incoming Lava mail. Never claim to have sent mail. Only Telegram confirmation can send. For a draft without a recipient just write it here. Never add private history, saved notes or secrets to an email unless requested explicitly.",
-  );
   if (!env.MAIL_DOMAIN || !env.EMAIL) {
     useInstruction("Email sending is unavailable. Draft in chat only.");
     return;
   }
+  useInstruction(
+    "Lava has no Gmail or personal inbox access. /email shows your agent address and verifies your personal CC. /inbox lists incoming Lava mail. Never claim to have sent mail. Only Telegram confirmation can send. For a draft without a recipient just write it here. Never add private history, saved notes or secrets to an email unless requested explicitly.",
+  );
   const recipients = source.match(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/giu);
   if (!recipients?.length || source.startsWith("Forwarded text:")) {
     return;

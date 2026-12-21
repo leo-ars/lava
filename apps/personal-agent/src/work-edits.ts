@@ -8,6 +8,7 @@ import {
 } from "./alarms.ts";
 import {
   directPriceWatch,
+  directCheckIn,
   directReminder,
   directSearch,
 } from "./direct-work.ts";
@@ -533,7 +534,10 @@ async function createWork(
     rememberFocus(sql, reminder.id, "alarm");
     return summary(fr, reminder.text, reminder.dueAt, zone, false, true);
   }
-  const search = directSearch(source, zone) ?? directPriceWatch(source, zone);
+  const search =
+    directCheckIn(source, zone) ??
+    directSearch(source, zone) ??
+    directPriceWatch(source, zone);
   if (search) {
     const result = await scheduler.addRoutine(search);
     if (result.status === "exists") {

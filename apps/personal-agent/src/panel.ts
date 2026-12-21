@@ -38,6 +38,17 @@ export function telegramUser(raw: string, token: string, now = Date.now()) {
 }
 const id = z.uuid();
 export const panelAction = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("goal"),
+    id,
+    action: z.enum(["favorite", "hide", "clear", "pause", "resume", "stop"]),
+    key: z
+      .string()
+      .regex(/^[a-f0-9]{24}$/u)
+      .optional(),
+  }),
+  z.object({ op: z.literal("suggestions"), value: z.enum(["on", "off"]) }),
+  z.object({ op: z.literal("autonomy"), value: z.enum(["on", "off"]) }),
   z.object({ op: z.literal("view") }),
   z.object({
     op: z.literal("fill"),

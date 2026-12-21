@@ -4,14 +4,12 @@ import {
   type CloudflareContext,
 } from "@flue/runtime/cloudflare";
 import { DurableObject, env as workerEnv } from "cloudflare:workers";
+import { capacity, type Lane } from "./capacity.ts";
 import { assistantModelId, publicModelBudgetError } from "./model.ts";
 
 import { publicTelegram } from "./telegram-api.ts";
 import { account, utcDay, meteredResponse, type Tokens } from "./usage.ts";
 
-const dailyModelCalls = 100;
-const dailyResearchRequests = 10;
-const dailyBrowserSessions = 10;
 export const publicOutputLimit = 1_024;
 
 export function reserveUsage(
@@ -19,35 +17,53 @@ export function reserveUsage(
   mission?: string,
   tokens?: Tokens,
   sql: CloudflareContext["storage"]["sql"] = getCloudflareContext().storage.sql,
+  groupSize = 1,
 ) {
-  return account(workerEnv, publicTelegram, sql, kind, mission, tokens);
+  return account(
+    workerEnv,
+    publicTelegram,
+    sql,
+    kind,
+    mission,
+    tokens,
+    groupSize,
+  );
 }
 
 export class PublicModelBudget extends DurableObject {
-  reserve() {
-    return this.#reserve("usage", dailyModelCalls);
+  reserve(personal = 0) {
+    return this.#reserve("usage", personal);
   }
 
-  reserveResearch() {
-    return this.#reserve("research", dailyResearchRequests);
+  reserveResearch(personal = 0) {
+    return this.#reserve("research", personal);
   }
 
-  reserveMail() {
-    return this.#reserve("email", 50);
+  reserveMail(personal = 0) {
+    return this.#reserve("email", personal);
   }
 
-  reserveBrowser() {
-    return this.#reserve("browser", dailyBrowserSessions);
+  reserveBrowser(personal = 0) {
+    return this.#reserve("browser", personal);
   }
 
-  #reserve(key: string, limit: number) {
+  #reserve(key: Lane, personal: number) {
     const today = utcDay();
     const { kv } = this.ctx.storage;
     const usage = kv.get<{ day: number; calls: number }>(key);
     const calls = usage?.day === today ? usage.calls : 0;
-    if (calls >= limit) {
+    const cost = kv.get<{ day: number; amount: number }>("estimate");
+    const budget = capacity(
+      key,
+      calls,
+      cost?.day === today ? cost.amount : 0,
+      personal,
+      workerEnv.PUBLIC_DAILY_BUDGET_CENTS,
+    );
+    if (!budget.allowed) {
       return false;
     }
+    kv.put("estimate", { day: today, amount: budget.next });
     kv.put(key, { day: today, calls: calls + 1 });
     return true;
   }
@@ -56,6 +72,7 @@ export class PublicModelBudget extends DurableObject {
 declare global {
   namespace Cloudflare {
     interface Env {
+      PUBLIC_DAILY_BUDGET_CENTS?: string;
       PUBLIC_MODEL_BUDGET: DurableObjectNamespace<PublicModelBudget>;
     }
   }

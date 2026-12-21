@@ -10,6 +10,17 @@ const builder = await createBuilder({
       name: "lava-eval-only",
       enforce: "pre",
       transform(source, id) {
+        if (id.endsWith("/src/agents/assistant.ts")) {
+          // Preserve the SDK scheduler and storage path. Avoid live searches and external delivery.
+          const next = source.replace(
+            "research: runResearch,",
+            'research: async()=>({status:"searched",results:[{title:"Medellín",url:"https://example.com/trip",snippet:"USD 412"}]}),',
+          );
+          if (next === source) {
+            throw new Error("Goal adapter missing");
+          }
+          return { code: next, map: null };
+        }
         if (!id.endsWith("/src/cloudflare.ts")) {
           return null;
         }

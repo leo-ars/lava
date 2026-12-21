@@ -22,12 +22,14 @@ import {
   type Actions,
   type Receipt,
 } from "./buttons.ts";
+import { photoQuery } from "./context-links.ts";
 import {
   currentAlarms,
   exportConversation,
   readHistory,
 } from "./conversation-storage.ts";
 import { chatDelivery } from "./conversation.ts";
+import { formatFor, goalButtons, type Format } from "./goals/commands.ts";
 import { reportIssue } from "./issues.ts";
 import {
   mailCommand,
@@ -40,6 +42,7 @@ import {
   incomingText,
   type Letter,
 } from "./mail.ts";
+import { getReport, findPhoto, saveMedia } from "./media-store.ts";
 import {
   mediaInput,
   mediaCommand,
@@ -119,6 +122,7 @@ type Payload =
     }
   | {
       kind: "reply";
+      format?: Format | undefined;
       mailKey?: string;
       photoAnswer?: string;
       submissionId: string;
@@ -127,6 +131,8 @@ type Payload =
   | {
       kind: "message";
       text: string;
+      download?: string;
+      report?: { format: Format; rows: string[][] };
       part: number;
       browserControlUrl?: string;
       actions?: Actions;
@@ -519,7 +525,7 @@ export class PanamaTelegram extends DurableObject {
         message.text = command;
       }
       const privacyCommand =
-        /^\/(?:export|erase|files|deletefile|usage)(?: |$)/u.test(
+        /^\/(?:export|erase|files|download|deletefile|usage)(?: |$)/u.test(
           message.text ?? "",
         );
       if (
@@ -654,14 +660,16 @@ export class PanamaTelegram extends DurableObject {
               silent: payload.silent ?? false,
               part: 0,
 
-              actions: id.includes(":")
-                ? routineActions(id.split(":")[0] ?? "", false)
-                : [
-                    [
-                      { label: "✅ Terminé", command: "/done" },
-                      { label: "💤 +15 min", command: "/snooze " + id },
+              actions: id.startsWith("goal:")
+                ? goalButtons(id.split(":")[1] ?? "")
+                : id.includes(":")
+                  ? routineActions(id.split(":")[0] ?? "", false)
+                  : [
+                      [
+                        { label: "✅ Terminé", command: "/done" },
+                        { label: "💤 +15 min", command: "/snooze " + id },
+                      ],
                     ],
-                  ],
             }
           : { kind: "reply", submissionId: payload.submissionId, task: true },
       );
@@ -802,7 +810,7 @@ export class PanamaTelegram extends DurableObject {
     }
   }
 
-  #step(key: string, job: Job, link: Link, signal: AbortSignal) {
+  async #step(key: string, job: Job, link: Link, signal: AbortSignal) {
     const { payload } = job;
     if (payload.kind === "message" || payload.kind === "export") {
       return this.#deliver(key, job, payload, link, signal);
@@ -831,6 +839,9 @@ export class PanamaTelegram extends DurableObject {
               link.conversationId,
               payload.idempotencyKey,
               this.ctx.storage.kv,
+              await this.env.FLUE_ASSISTANT_AGENT.getByName(
+                link.conversationId,
+              ).photoRecallEnabled(),
             );
       return conversion.then((result): NextJob => {
         if ("error" in result) {
@@ -881,6 +892,63 @@ export class PanamaTelegram extends DurableObject {
     return form;
   }
 
+  async #sendReport(
+    link: Link,
+    title: string,
+    report: { format: Format; rows: string[][] },
+    signal: AbortSignal,
+  ) {
+    const { documentFile } = await import("./documents.ts");
+    const file = documentFile(report.format, title, report.rows);
+    const saved = await saveMedia(
+      this.env,
+      link.conversationId,
+      crypto.randomUUID(),
+      file,
+      signal,
+      undefined,
+      report.format,
+    ).catch(() => false);
+    const sent = await sendFile(this.env, link.chatId, file, signal);
+    if (!sent) {
+      return messageJob(
+        "Envoi non confirmé. " +
+          (saved
+            ? "Copie privée dans /files."
+            : "Relance l’export si nécessaire."),
+      );
+    }
+    return saved
+      ? undefined
+      : messageJob("Fichier envoyé sans copie privée. Vérifie /files.");
+  }
+  async #downloadReport(link: Link, id: string, signal: AbortSignal) {
+    const file = await getReport(this.env, link.conversationId, id);
+    if (!file) {
+      return messageJob("Rapport indisponible ou expiré.");
+    }
+    return (await sendFile(this.env, link.chatId, file, signal))
+      ? undefined
+      : messageJob("Envoi non confirmé.");
+  }
+  async #speak(link: Link, text: string, signal: AbortSignal) {
+    const { kv } = this.ctx.storage;
+    if (!kv.get("voiceReplies")) {
+      return false;
+    }
+    try {
+      return await speakReply(
+        this.env,
+        link.chatId,
+        text,
+        signal,
+        publicTelegram,
+        kv,
+      );
+    } catch {
+      return false;
+    }
+  }
   async #deliver(
     key: string,
     job: Job,
@@ -899,18 +967,13 @@ export class PanamaTelegram extends DurableObject {
     kv.put(key, { ...job, sending: true });
     await this.ctx.storage.sync();
     if (payload.kind === "message") {
-      if (
-        payload.spoken &&
-        kv.get("voiceReplies") &&
-        (await speakReply(
-          this.env,
-          link.chatId,
-          payload.text,
-          signal,
-          publicTelegram,
-          kv,
-        ).catch(() => false))
-      ) {
+      if (payload.download) {
+        return this.#downloadReport(link, payload.download, signal);
+      }
+      if (payload.report) {
+        return this.#sendReport(link, payload.text, payload.report, signal);
+      }
+      if (payload.spoken && (await this.#speak(link, payload.text, signal))) {
         return undefined;
       }
       const chunks = telegramTextChunks(payload.text);
@@ -1053,14 +1116,34 @@ export class PanamaTelegram extends DurableObject {
         );
       }
     }
+    return this.#formatReply(payload, reply.text);
+  }
+  async #formatReply(
+    payload: Extract<Payload, { kind: "reply" }>,
+    text: string,
+  ) {
     const job = messageJob(
-      `${payload.task ? "Scheduled task:\n" : ""}${telegramReplyText(reply.text) || "Lava finished without a visible reply."}`,
+      `${payload.task ? "Scheduled task:\n" : ""}${telegramReplyText(text) || "Lava finished without a visible reply."}`,
     );
+    if (
+      payload.format &&
+      job.payload.kind === "message" &&
+      text.trim() &&
+      !text.trim().endsWith("?")
+    ) {
+      const { table } = await import("./documents.ts");
+      const rows = table(text);
+      if (rows.length) {
+        job.payload.report = { format: payload.format, rows };
+        job.payload.text = "Document";
+        return job;
+      }
+    }
     if (
       !payload.task &&
       job.payload.kind === "message" &&
-      !/https?:|\/\w|\d{5}|Telegram attachment/u.test(reply.text) &&
-      reply.text.length < 750
+      !/https?:|\/\w|\d{5}|Telegram attachment/u.test(text) &&
+      text.length < 750
     ) {
       job.payload.spoken = true;
     }
@@ -1253,6 +1336,49 @@ export class PanamaTelegram extends DurableObject {
     }
     return undefined;
   }
+  async #assistantInput(
+    payload: Extract<Payload, { kind: "input" }>,
+    agent: DurableObjectStub<ConversationObject>,
+    link: Link,
+  ) {
+    let { text } = payload;
+    if (text.startsWith("/download ")) {
+      const download = text.slice(10).trim();
+      return {
+        due: Date.now(),
+        payload: { kind: "message", text: "", part: 0, download },
+      } satisfies NextJob;
+    }
+    if (
+      !text.startsWith("Telegram attachment · ") &&
+      (!text.startsWith("/") ||
+        /^\/(?:goals?|activity|report|suggest)(?: |$)/u.test(text))
+    ) {
+      const answer = await agent.goalCommand(text, Boolean(payload.button));
+      if (answer) {
+        const job = choices(answer.text, answer.actions);
+        if (answer.report && job.payload.kind === "message") {
+          job.payload.report = answer.report;
+        }
+        return job;
+      }
+    }
+    if (
+      !text.startsWith("/") &&
+      !text.startsWith("Telegram attachment") &&
+      photoQuery(text) &&
+      (await agent.photoRecallEnabled())
+    ) {
+      const photo = await findPhoto(this.env, link.conversationId, text);
+      if (!photo) {
+        return messageJob(
+          "Je ne retrouve pas de photo unique dans les 30 derniers jours. Consulte /files ou renvoie-la.",
+        );
+      }
+      text = "/file " + photo + " " + text;
+    }
+    return text;
+  }
   async #runCommand(
     key: string,
     payload: Extract<Payload, { kind: "input" }>,
@@ -1263,7 +1389,11 @@ export class PanamaTelegram extends DurableObject {
     const client = conversationClient(this.env, link.conversationId);
     const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
 
-    let { text } = payload;
+    const resolved = await this.#assistantInput(payload, agent, link);
+    if (typeof resolved !== "string") {
+      return resolved;
+    }
+    let text = resolved;
     const mail = mailCommand(text);
     if (mail) {
       const box = this.#mailbox(link);
@@ -1339,6 +1469,7 @@ export class PanamaTelegram extends DurableObject {
       payload: {
         kind: "reply",
         submissionId: receipt.submissionId,
+        ...(formatFor(text) ? { format: formatFor(text) } : {}),
         mailKey: mailKey(text),
         ...(payload.photoAnswer ? { photoAnswer: payload.photoAnswer } : {}),
       },

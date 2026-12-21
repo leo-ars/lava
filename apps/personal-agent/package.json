@@ -5,6 +5,7 @@
   "dependencies": {
     "@flue/runtime": "catalog:",
     "@flue/sdk": "catalog:",
+    "fflate": "catalog:",
     "hono": "catalog:",
     "jose": "catalog:",
     "postal-mime": "catalog:",

@@ -1,5 +1,6 @@
 import type { CloudflareContext } from "@flue/runtime/cloudflare";
 import { z } from "zod";
+import { linkedNotes } from "./context-links.ts";
 import {
   categories,
   classify,
@@ -418,16 +419,21 @@ export async function searchPersonalMemory(
   }
   // An edit, erase or expiry can race the remote call.
   const current = candidates(sql, query, category).notes;
+  const related = linkedNotes(hits, current);
   const target = vectors?.[0] ?? [];
   return notes
     .map((entry, i) => {
       const exact = hits.some((hit) => hit.label === entry.label);
-      const score = cosine(target, vectors?.[i + 1] ?? []);
+      const linked = related.some((n) => n.label === entry.label);
+      const score = cosine(target, vectors?.[i + 1] ?? []) + (linked ? 0.2 : 0);
       return {
         entry,
         score: score + (exact ? 0.3 : 0),
         include:
-          exact || score >= 0.48 || (!target.length && category !== undefined),
+          exact ||
+          linked ||
+          score >= 0.48 ||
+          (!target.length && category !== undefined),
       };
     })
     .filter(

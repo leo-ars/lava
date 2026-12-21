@@ -59,11 +59,20 @@ export async function currentAlarms(
 export async function exportConversation(
   client: FlueClient,
   {
+    goals,
+    activity,
     routines,
     notes,
     alarms,
     todos,
-  }: { routines?: unknown; notes: Memory[]; alarms: AlarmList; todos: Todo[] },
+  }: {
+    goals?: unknown;
+    activity?: unknown;
+    routines?: unknown;
+    notes: Memory[];
+    alarms: AlarmList;
+    todos: Todo[];
+  },
   signal: AbortSignal,
 ) {
   if (
@@ -108,6 +117,8 @@ export async function exportConversation(
   }
   const data = JSON.stringify({
     version: 2,
+    goals,
+    activity,
     routines,
     notes,
     alarms: alarmOutcomes(alarms, history?.settlements ?? []),

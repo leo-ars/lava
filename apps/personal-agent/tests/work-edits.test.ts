@@ -305,3 +305,27 @@ test.each([
     ]);
   },
 );
+
+test("Check-ins use local proactive observations, never plain reminders or public searches", async () => {
+  const { turn, sql, upcoming } = setup();
+  await turn("Check in every day at 5 pm about unfinished tasks.");
+  await turn("Fais le point en semaine à 8h30 sur mes tâches en attente.");
+  expect(routines(sql)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        hour: 17,
+        minute: 0,
+        frequency: "daily",
+        proactive: true,
+      }),
+      expect.objectContaining({
+        hour: 8,
+        minute: 30,
+        frequency: "weekdays",
+        proactive: true,
+      }),
+    ]),
+  );
+  expect(routines(sql).every((r) => !r.query && !r.url)).toBe(true);
+  expect(await upcoming()).toEqual([]);
+});

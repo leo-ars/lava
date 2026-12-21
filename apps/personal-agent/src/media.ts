@@ -288,6 +288,7 @@ export async function readMedia(
   conversationId: string,
   id: string,
   kv?: DurableObjectStorage["kv"],
+  indexPhotos = true,
 ): Promise<{ text: string; photoAnswer?: string } | { error: string }> {
   if (input.kind !== "upload") {
     return { text: attachment(input.kind, input.content) };
@@ -312,7 +313,14 @@ export async function readMedia(
       timeout,
       input.locale,
     );
-    const saved = await saveMedia(env, conversationId, id, file, timeout);
+    const saved = await saveMedia(
+      env,
+      conversationId,
+      id,
+      file,
+      timeout,
+      indexPhotos ? content : undefined,
+    );
     return {
       ...(file.mime.startsWith("image/")
         ? { photoAnswer: content.slice(0, 5800) }

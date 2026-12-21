@@ -256,6 +256,66 @@
           hour: "2-digit",
           minute: "2-digit",
         });
+      function drawGoals() {
+        for (const g of state.goals) {
+          const active = g.status === "active";
+          const n = card(
+            g.title,
+            {
+              active: "En cours",
+              paused: "En pause",
+              done: "Terminé",
+              stopped: "Arrêté",
+              failed: "Interrompu",
+            }[g.status] + (active ? " · " + date(g.next) : ""),
+          );
+          const act = (action, key) =>
+            request({ op: "goal", id: g.id, action, key });
+          if (active || g.status === "paused" || g.status === "failed") {
+            button(n, active ? "Pause" : "Reprendre", () =>
+              act(active ? "pause" : "resume"),
+            );
+            button(n, "Arrêter", () => act("stop"));
+          }
+          const d = el("details", "", n);
+          el("summary", g.sources.length + " pistes", d);
+          for (const s of g.sources)
+            el(
+              "p",
+              s.input +
+                " · " +
+                (s.error
+                  ? "Indisponible"
+                  : s.checked
+                    ? date(s.checked)
+                    : "En attente"),
+              d,
+            );
+          for (const item of g.items) {
+            const hidden = item.vote === "hide",
+              star = item.vote === "favorite";
+            const row = el("details", "", n);
+            el(
+              "summary",
+              (star ? "★ " : hidden ? "Masqué · " : "") +
+                (item.price ? item.price + " " + item.currency + " · " : "") +
+                item.title,
+              row,
+            );
+            el("p", (item.active ? "" : "Non confirmé · ") + item.detail, row);
+            const a = el("a", "Voir la source", row);
+            a.href = item.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            button(row, star ? "Retirer des favoris" : "Favori", () =>
+              act(star ? "clear" : "favorite", item.key),
+            );
+            button(row, hidden ? "Réafficher" : "Masquer", () =>
+              act(hidden ? "clear" : "hide", item.key),
+            );
+          }
+        }
+      }
       function draw() {
         root.replaceChildren();
         $("nav").replaceChildren();
@@ -274,7 +334,9 @@
         for (const name of [
           "Aujourd’hui",
           "Rappels",
+          "Objectifs",
           "Missions",
+          "Activité",
           "Mémoire",
           "Coffre",
           "Réglages",
@@ -303,6 +365,35 @@
                 a.text,
                 date(a.firedAt) + " · " + (a.result?.summary || a.outcome),
               );
+        }
+        if (tab === "Objectifs") drawGoals();
+        if (tab === "Activité")
+          for (const entry of state.activity)
+            card(
+              entry.action,
+              date(entry.at) +
+                " · " +
+                (state.goals.find((g) => g.id === entry.ref)?.title || "Lava"),
+            );
+        if (tab === "Réglages") {
+          const allowed = settings.autonomy !== "off";
+          button(
+            card(
+              "Objectifs autonomes",
+              "Désactiver met les objectifs en pause. Leur reprise reste manuelle. Les rappels et les missions périodiques se règlent séparément.",
+            ),
+            allowed ? "Suspendre les objectifs" : "Autoriser les objectifs",
+            () => request({ op: "autonomy", value: allowed ? "off" : "on" }),
+          );
+          const enabled = settings.suggestions !== "off";
+          button(
+            card(
+              "Suggestions contextuelles",
+              "Toute recherche proposée attend ton accord.",
+            ),
+            enabled ? "Désactiver" : "Activer",
+            () => request({ op: "suggestions", value: enabled ? "off" : "on" }),
+          );
         }
         if (tab === "Missions") {
           for (const r of routines) {

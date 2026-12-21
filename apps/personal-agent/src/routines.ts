@@ -2,6 +2,7 @@ import type { CloudflareContext } from "@flue/runtime/cloudflare";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { publicUrl } from "./browser.ts";
+import { topic } from "./context-links.ts";
 type Sql = CloudflareContext["storage"]["sql"];
 
 export const routineInput = z.object({
@@ -222,7 +223,8 @@ export function preference(text: string) {
   }
   const label = /préfère|prefer/iu.test(match[1])
     ? "Préférence " +
-      createHash("sha256").update(match[2]).digest("hex").slice(0, 6)
+      (topic(match[2]) ??
+        createHash("sha256").update(match[2]).digest("hex").slice(0, 6))
     : "Ville";
   return { label, quote: match[1] + match[2] };
 }

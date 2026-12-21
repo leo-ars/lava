@@ -9,6 +9,7 @@ function session(env: Cloudflare.Env) {
   const agent = env.FLUE_ASSISTANT_AGENT.getByName(id);
   const client = conversationClient(env, id);
   return {
+    agent,
     async erase() {
       try {
         await agent.eraseConversation();
@@ -17,6 +18,7 @@ function session(env: Cloudflare.Env) {
         const state =
           await env.FLUE_ASSISTANT_AGENT.getByName(id).exportRecords();
         if (
+          state.goals.length ||
           state.routines.length ||
           state.alarms.upcoming.length ||
           state.todos.length ||
@@ -27,6 +29,10 @@ function session(env: Cloudflare.Env) {
       }
     },
     async turn(text: string) {
+      const response = await agent.goalCommand(text, false);
+      if (response) {
+        return { reply: response.text, state: await agent.exportRecords() };
+      }
       const review = text.startsWith("Telegram attachment · ")
         ? null
         : await agent.reviewWork(text);
@@ -62,6 +68,40 @@ function session(env: Cloudflare.Env) {
   };
 }
 
+async function scheduled(env: Cloudflare.Env) {
+  const instance = session(env);
+  try {
+    const text =
+      "Je veux partir trois jours à Medellín le mois prochain pour moins de 500 dollars. Trouve-moi des options et surveille les prix pendant une semaine.";
+    await Promise.all([instance.turn(text), instance.turn(text)]);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 9000);
+    });
+    const { goals } = await instance.agent.exportRecords();
+    const g = goals[0];
+    const pass =
+      goals.length === 1 &&
+      g?.sources.length === 3 &&
+      g.sources.every((s) => s.checked) &&
+      g.items.length === 1 &&
+      g.items[0]?.price === 412 &&
+      g.next > Date.now() &&
+      g.status === "active";
+    return [
+      [
+        "scheduler",
+        pass ? "pass" : "outcome",
+        goals.length,
+        g?.sources.filter((s) => s.checked).length,
+        g?.items.length,
+      ],
+    ];
+  } catch {
+    return [["scheduler", "error"]];
+  } finally {
+    await instance.erase();
+  }
+}
 export default {
   async queue(batch: MessageBatch<{ batch: number }>, env: Cloudflare.Env) {
     if (
@@ -73,11 +113,13 @@ export default {
     }
     for (const message of batch.messages) {
       const index = message.body.batch;
-      if (!Number.isInteger(index) || index < 0 || index >= 5) {
+      if (!Number.isInteger(index) || index < 0 || index >= 7) {
         throw new Error("Invalid scenario batch");
       }
       // oxlint-disable-next-line no-await-in-loop -- Bound inference concurrency.
-      const results = await evaluate(index, () => session(env));
+      const results = await (index === 6
+        ? scheduled(env)
+        : evaluate(index, () => session(env)));
       console.log("EVAL", index, JSON.stringify(results));
       message.ack();
     }

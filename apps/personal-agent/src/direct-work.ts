@@ -55,6 +55,13 @@ export function directSearch(source: string, zone: string) {
 // A bare reminder has no defensible default date. Keep the turn in the
 // conversation for the follow-up, but withhold tools that could invent a time.
 export function missingReminderTime(source: string) {
+  if (
+    /^(?:au fait,? )?rappelle[- ]moi (?:de |d['’])[^.!?\d]+ demain[.!]?$/iu.test(
+      source.trim(),
+    )
+  ) {
+    return true;
+  }
   const body = /^(?:please )?(?:remind me to|rappelle[- ]moi de) (.+)$/iu.exec(
     source.trim(),
   )?.[1];
@@ -94,6 +101,33 @@ export function directPriceWatch(source: string, zone: string) {
     below,
     currency,
     frequency: /weekday|semaine/iu.test(match[2] ?? "") ? "weekdays" : "daily",
+  });
+  return input.success && validRoutine(input.data) ? input.data : null;
+}
+
+export function directCheckIn(source: string, zone: string) {
+  const match =
+    /^(?:check[- ]in|check in with me|fais (?:le|un) point) (every day|every weekday|chaque jour|tous les jours|en semaine) (?:at|à) (\d{1,2})(?::([0-5]\d)|\s*h([0-5]\d)?|\s*(am|pm))? (?:about|on|sur) (?:mes |les |my )?(?:unfinished tasks|pending tasks|open tasks|tâches (?:en attente|inachevées|non terminées))[.!]?$/iu.exec(
+      source.trim(),
+    );
+  if (!match) {
+    return null;
+  }
+  const meridian = match[5]?.toLowerCase();
+  const clock = Number(match[2]);
+  if (meridian && (clock < 1 || clock > 12)) {
+    return null;
+  }
+  const input = routineInput.safeParse({
+    id: crypto.randomUUID(),
+    zone,
+    text: /^fais/iu.test(source)
+      ? "Point sur les tâches en attente"
+      : "Unfinished tasks",
+    proactive: true,
+    hour: meridian ? (clock % 12) + (meridian === "pm" ? 12 : 0) : clock,
+    minute: Number(match[3] ?? match[4] ?? 0),
+    frequency: /weekday|semaine/iu.test(match[1] ?? "") ? "weekdays" : "daily",
   });
   return input.success && validRoutine(input.data) ? input.data : null;
 }

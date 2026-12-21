@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { photoTerms } from "./context-links.ts";
 
 export const maxBytes = 4 * 1024 * 1024;
 const maxFiles = 20;
@@ -62,7 +63,7 @@ async function current(env: Cloudflare.Env, conversationId: string) {
   const list = await env.MEDIA.list({
     prefix: prefix(conversationId),
     limit: maxFiles + 1,
-    include: ["httpMetadata"],
+    include: ["httpMetadata", "customMetadata"],
   });
   const old = list.objects.filter(expired);
   if (old.length) {
@@ -75,8 +76,10 @@ export async function saveMedia(
   env: Cloudflare.Env,
   conversationId: string,
   id: string,
-  file: MediaFile,
+  file: { data: Uint8Array<ArrayBuffer>; mime: string },
   signal: AbortSignal,
+  caption?: string,
+  report?: "pdf" | "csv" | "xlsx",
 ) {
   const path = key(conversationId, id);
   const items = await current(env, conversationId);
@@ -88,6 +91,14 @@ export async function saveMedia(
   }
   signal.throwIfAborted();
   await env.MEDIA.put(path, file.data, {
+    ...(report ? { customMetadata: { report } } : {}),
+    ...(caption && file.mime.startsWith("image/")
+      ? {
+          customMetadata: {
+            topics: photoTerms(conversationId, caption).join("."),
+          },
+        }
+      : {}),
     httpMetadata: { contentType: file.mime, cacheControl: "private, no-store" },
   });
   if (signal.aborted) {
@@ -128,7 +139,7 @@ export async function listFiles(env: Cloudflare.Env, conversationId: string) {
     return "No saved files. Send a photo or PDF up to 4 MiB.";
   }
   return [
-    "Private files · 30 days · /file ID [question] · /deletefile ID",
+    "Private files · 30 days · /file ID [question] · /download ID (reports) · /deletefile ID",
     ...items
       .toSorted((a, b) => b.uploaded.getTime() - a.uploaded.getTime())
       .map(
@@ -161,4 +172,55 @@ export async function eraseMedia(env: Cloudflare.Env, conversationId: string) {
   if (files.truncated) {
     await eraseMedia(env, conversationId);
   }
+}
+
+export async function findPhoto(
+  env: Cloudflare.Env,
+  conversationId: string,
+  text: string,
+) {
+  const words = photoTerms(conversationId, text);
+  if (!words.length) {
+    return undefined;
+  }
+  const matches = (await current(env, conversationId))
+    .map((file) => {
+      const tags = new Set(file.customMetadata?.["topics"]?.split("."));
+      return { file, score: words.filter((w) => tags.has(w)).length };
+    })
+    .filter((m) => m.score)
+    .toSorted((a, b) => b.score - a.score);
+  const best = matches[0];
+  if (best && best.score !== matches[1]?.score) {
+    return best.file.key.slice(prefix(conversationId).length);
+  }
+  return undefined;
+}
+
+export async function getReport(
+  env: Cloudflare.Env,
+  conversationId: string,
+  id: string,
+) {
+  if (!z.uuid().safeParse(id).success) {
+    return undefined;
+  }
+  const file = await env.MEDIA.get(key(conversationId, id));
+  if (!file) {
+    return undefined;
+  }
+  const format = file.customMetadata?.["report"];
+  if (
+    expired(file) ||
+    file.size > maxBytes ||
+    !(format === "pdf" || format === "xlsx" || format === "csv")
+  ) {
+    await file.body.cancel();
+    return undefined;
+  }
+  return {
+    name: "lava." + format,
+    mime: file.httpMetadata?.contentType ?? "application/octet-stream",
+    data: new Uint8Array(await file.arrayBuffer()),
+  };
 }
