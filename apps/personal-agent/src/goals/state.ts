@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { settings } from "../routines.ts";
+import { initializeFocus } from "../work-focus.ts";
 
 export type Sql = Parameters<typeof settings>[0];
 export const hour = 3600000;
@@ -65,6 +66,10 @@ export type Wake = { id: string; next: number };
 export type Schedule = (when: Date, wake: Wake) => Promise<unknown>;
 
 export function initGoals(sql: Sql) {
+  initializeFocus(sql);
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS lava_goal_focus(slot INTEGER PRIMARY KEY,id TEXT,touched INTEGER)",
+  );
   sql.exec(
     "CREATE TABLE IF NOT EXISTS lava_followup(slot INTEGER PRIMARY KEY,data TEXT,expires INTEGER)",
   );

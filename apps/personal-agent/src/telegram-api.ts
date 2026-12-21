@@ -77,6 +77,10 @@ export const telegramUpdate = z.object({
   message: z
     .object({
       message_id: z.number().int().positive().optional(),
+      // Use only the server-assigned id. Never trust the quoted text or sender.
+      reply_to_message: z
+        .object({ message_id: z.number().int().positive() })
+        .optional(),
       date: z.number().int().nonnegative(),
       chat: z.object({ id: telegramIdentity, type: z.literal("private") }),
       from: z.object({

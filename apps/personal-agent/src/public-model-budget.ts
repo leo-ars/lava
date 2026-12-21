@@ -5,6 +5,7 @@ import {
 } from "@flue/runtime/cloudflare";
 import { DurableObject, env as workerEnv } from "cloudflare:workers";
 import { capacity, type Lane } from "./capacity.ts";
+import { readerMessages } from "./goals/reader.ts";
 import { assistantModelId, publicModelBudgetError } from "./model.ts";
 
 import { publicTelegram } from "./telegram-api.ts";
@@ -90,14 +91,20 @@ export function publicModelBinding(
       }
       const sql = getCloudflareContext().storage.sql;
       const day = utcDay();
+      const scoped = readerMessages(sql, inputs["messages"]);
+      const payload = { ...inputs };
+      if (scoped) {
+        payload["messages"] = scoped;
+        delete payload["tools"];
+        delete payload["tool_choice"];
+      }
       const tokens = {
-        input: Math.ceil(JSON.stringify(inputs).length / 3.5),
+        input: Math.ceil(JSON.stringify(payload).length / 3.5),
         output: guest ? publicOutputLimit : 16384,
       };
       if (!(await account(env, guest, sql, "model", undefined, tokens))) {
         throw new Error(publicModelBudgetError);
       }
-      const payload = { ...inputs };
       if (guest) {
         payload["max_completion_tokens"] = publicOutputLimit;
         payload["reasoning_effort"] = "none";

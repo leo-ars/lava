@@ -4,9 +4,19 @@
 
 > Lava, je veux partir trois jours à Medellín le mois prochain pour moins de 500 dollars. Trouve-moi les meilleures options et surveille les prix pendant une semaine.
 
-Lava enregistre la demande et annonce trois recherches publiques sur les vols, les hébergements et les séjours. « Depuis Paris » précise le point de départ pour les vols. « Finalement, sous 420 dollars » modifie le plafond du suivi si un seul objectif actif a un budget. Les résultats indiquent leur source. Un prix isolé ne garantit ni le coût du séjour complet, ni la disponibilité aux dates souhaitées.
+Lava enregistre la demande et annonce trois recherches publiques sur les vols, les hébergements et les séjours. « Depuis Paris » précise le point de départ pour les vols. « Finalement, sous 420 dollars » modifie le plafond du suivi quand Lava peut identifier la recherche active concernée. Les résultats indiquent leur source. Un prix isolé ne garantit ni le coût du séjour complet, ni la disponibilité aux dates souhaitées.
 
 La commande `/goals` ouvre la liste des objectifs. On peut voir les pistes, exporter les résultats, suspendre la veille ou l’arrêter. La Mini App reste accessible à la demande avec `/panel`. Les rappels et les routines simples restent dans `/alarms` et `/missions`.
+
+## Passer d’une recherche à une autre
+
+Après une recherche de voyage à Medellín puis une recherche d’appartement à Panama City, « Alors ? » affiche le suivi de Panama en premier et résume les autres objectifs ouverts. « Non mais les apparts » cible uniquement les logements. Quand deux recherches de logement correspondent, Lava propose un bouton par dossier. Une notification automatique ne change jamais la sélection.
+
+Le Durable Object conserve l’identifiant du dernier suivi sélectionné par l’utilisateur pendant 24 h au maximum pour les relances implicites. En l’absence de sélection récente, une demande générale affiche le bilan. Le moteur lit les résultats, les erreurs et la prochaine vérification directement dans le suivi. Les boutons d’export apparaissent dès qu’il y a des résultats. Pour une question de comparaison reconnue, le modèle reçoit la question et au plus huit options du seul dossier sélectionné, sans accès aux outils.
+
+La fonction Répondre de Telegram permet aussi de viser un ancien message de recherche lié au dossier. Le pont garde pendant 48 h une correspondance entre identifiants, propre au chat et à sa version de connexion. Il ignore le contenu cité. Une correction explicite du sujet prime sur la sélection précédente. Une réponse à un message sans lien connu ne peut pas modifier implicitement le budget du dernier dossier.
+
+Chaque voyage garde sa propre recherche de vols. Pendant les 15 premières minutes, une ville seule peut préciser le départ du voyage courant. En cas de doute, répondre directement au message du voyage permet de cibler le bon trajet tant que le lien est valide et que la recherche reste active.
 
 ## Conception et références
 

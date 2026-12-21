@@ -1,7 +1,7 @@
 import type { Actions } from "../buttons.ts";
 import { settings } from "../routines.ts";
 import { change, describe, start } from "./engine.ts";
-import { clarify, pending, refine, resolve, splitGoals } from "./follow-up.ts";
+import { clarify, refine, resolve, splitGoals } from "./follow-up.ts";
 import { naturalPlan, permitted, plan } from "./plan.ts";
 import {
   activity,
@@ -14,10 +14,20 @@ import {
   type Schedule,
   type Sql,
 } from "./state.ts";
+import {
+  current,
+  focus,
+  progress,
+  shortLabel,
+  selectTopic,
+  namedGoals,
+} from "./topics.ts";
 
 export type Format = "csv" | "xlsx" | "pdf";
 export type Answer = {
   text: string;
+  goalId?: string;
+  questionFor?: string;
   actions?: Actions;
   report?: { format: Format; rows: string[][] };
 };
@@ -70,7 +80,10 @@ function details(g: Goal, text = describe(g)): Answer {
   if (g.status === "paused" || g.status === "failed") {
     actions.push([control("Reprendre", "resume"), control("Arrêter", "stop")]);
   }
-  return { text, actions };
+  if (!shortlist(g).length) {
+    actions[0] = [{ label: "Voir le suivi", command: "/goal view " + g.id }];
+  }
+  return { text, actions, goalId: g.id };
 }
 function report(g: Goal, format: Format): Answer {
   const rows = shortlist(g).map((i) => [
@@ -84,6 +97,7 @@ function report(g: Goal, format: Format): Answer {
   return rows.length
     ? {
         text: g.title,
+        goalId: g.id,
         report: {
           format,
           rows: [
@@ -92,7 +106,7 @@ function report(g: Goal, format: Format): Answer {
           ],
         },
       }
-    : { text: "Aucun résultat à exporter pour le moment." };
+    : details(g, "Aucun résultat à exporter pour le moment.\n\n" + describe(g));
 }
 function suggestion(sql: Sql, text: string): Answer | undefined {
   const p = settings(sql);
@@ -149,6 +163,7 @@ export async function submit(
           : "Impossible de programmer la recherche.",
     };
   }
+  focus(sql, result.goal.id);
   if (result.status === "duplicate") {
     return details(
       result.goal,
@@ -157,9 +172,6 @@ export async function submit(
   }
   const terms = g.sources.map((s) => "• " + s.input).join("\n");
   const trip = terms.includes("hébergement");
-  if (trip) {
-    pending(sql, { kind: "origin", id: g.id });
-  }
   return details(
     g,
     "Je lance ces recherches en parallèle.\n" +
@@ -177,13 +189,14 @@ export async function submit(
       "\nJe te préviens ici. /goals pour suivre l’avancement.",
   );
 }
-function list(sql: Sql): Answer {
-  const all = goals(sql);
+function list(sql: Sql, all = goals(sql), title = "Objectifs récents"): Answer {
   return {
-    text: all.length ? "Objectifs récents" : "Aucun objectif en cours.",
-    actions: all.map((g) => [
-      { label: g.title.slice(0, 46), command: "/goal view " + g.id },
-    ]),
+    text: all.length
+      ? [title, ...all.slice(0, 8).map(progress)].join("\n\n")
+      : "Aucun objectif en cours.",
+    actions: all
+      .slice(0, 8)
+      .map((g) => [{ label: shortLabel(g), command: "/goal view " + g.id }]),
   };
 }
 export async function command(
@@ -191,6 +204,31 @@ export async function command(
   text: string,
   schedule: Schedule,
   button = false,
+  replyId?: string | null,
+): Promise<Answer | undefined> {
+  const answer = await route(sql, text, schedule, button, replyId);
+  if (answer?.goalId) {
+    focus(sql, answer.goalId);
+  } else if (
+    !text.startsWith("/") ||
+    text === "/goals" ||
+    text.startsWith("/browser")
+  ) {
+    focus(sql, null);
+  }
+  if (answer) {
+    // A goal interaction also ends an implicit reminder-edit window.
+    sql.exec("DELETE FROM lava_work_focus");
+  }
+  return answer;
+}
+
+async function route(
+  sql: Sql,
+  text: string,
+  schedule: Schedule,
+  button = false,
+  replyId?: string | null,
 ): Promise<Answer | undefined> {
   if (
     text.startsWith("Telegram attachment") ||
@@ -239,12 +277,23 @@ export async function command(
     fmt &&
     /comparatif|résultats|shortlist|ces options|these results/iu.test(text)
   ) {
-    const all = goals(sql);
+    const candidates = goals(sql);
+    const named = namedGoals(candidates, text);
+    if (replyId && !candidates.some((g) => g.id === replyId)) {
+      return { text: "Ce suivi n’est plus disponible. Consulte /goals." };
+    }
+    if (replyId === null && !named.length && candidates.length) {
+      return list(sql, candidates, "Quel objectif veux-tu exporter ?");
+    }
+    const target = replyId
+      ? candidates.find((g) => g.id === replyId)
+      : current(sql, candidates);
+    const all = named.length ? named : target ? [target] : candidates;
     if (all.length === 1 && all[0]) {
       return report(all[0], fmt);
     }
     if (all.length > 1) {
-      return list(sql);
+      return list(sql, all, "Quel objectif veux-tu exporter ?");
     }
   }
   if (text.startsWith("/suggest ") && button) {
@@ -269,28 +318,36 @@ export async function command(
   if (text.startsWith("/")) {
     return undefined;
   }
-  return handleText(sql, text, schedule);
+  return handleText(sql, text, schedule, replyId);
 }
 async function handleText(
   sql: Sql,
   text: string,
   schedule: Schedule,
+  replyId?: string | null,
 ): Promise<Answer | undefined> {
-  const follow = resolve(sql, text);
-  if (follow?.message) {
+  const follow = replyId === null ? undefined : resolve(sql, text, replyId);
+  if (follow && "trips" in follow) {
+    return list(
+      sql,
+      follow.trips,
+      "Pour quel voyage ? Choisis le suivi puis précise la ville de départ.",
+    );
+  }
+  if (follow && "message" in follow && follow.message) {
     return { text: follow.message };
   }
-  if (follow?.goal) {
+  if (follow && "goal" in follow) {
     return submit(sql, follow.goal, schedule);
   }
-  const edit = await refine(
-    sql,
-    text,
-    schedule,
-    follow?.id ? { id: follow.id, place: follow.place } : undefined,
-  );
-  if (edit) {
-    return { text: edit.message };
+  if (follow && "id" in follow && follow.id) {
+    const edit = await refine(sql, text, schedule, {
+      id: follow.id,
+      place: follow.place,
+    });
+    if (edit) {
+      return { text: edit.message, goalId: follow.id };
+    }
   }
   const parallel = splitGoals(text);
   if (parallel.length) {
@@ -302,13 +359,64 @@ async function handleText(
       actions: [[{ label: "Mes objectifs", command: "/goals" }]],
     };
   }
-  const g = naturalPlan(text, Date.now());
-  if (g) {
-    return submit(sql, g, schedule);
+  const newGoal = naturalPlan(text, Date.now());
+  if (newGoal) {
+    return submit(sql, newGoal, schedule);
   }
   const question = clarify(sql, text);
   if (question) {
     return { text: question };
   }
-  return suggestion(sql, text);
+  const topic = selectTopic(sql, text, replyId);
+  if (!topic) {
+    return suggestion(sql, text);
+  }
+  if (topic.kind === "expired") {
+    return { text: "Ce suivi n’est plus disponible. Consulte /goals." };
+  }
+  if (topic.kind === "unknown") {
+    return list(
+      sql,
+      topic.options,
+      "Je ne retrouve pas ce sujet. Voici tes suivis disponibles.",
+    );
+  }
+  if (topic.kind === "choose") {
+    return list(
+      sql,
+      topic.options,
+      "Plusieurs suivis correspondent. Lequel veux-tu consulter ?",
+    );
+  }
+  if (topic.kind === "overview") {
+    return list(sql, topic.options, "Voici où en sont tes recherches.");
+  }
+  if (topic.kind === "budget") {
+    const target = topic.goal;
+    if (!target) {
+      return list(
+        sql,
+        topic.options,
+        "À quelle recherche appliquer ce budget ?",
+      );
+    }
+    const edit = await refine(sql, text, schedule, undefined, target.id);
+    return edit ? { text: edit.message, goalId: target.id } : details(target);
+  }
+  const target = topic.goal;
+  if (topic.kind === "question" && shortlist(target).length) {
+    return { text, questionFor: target.id, goalId: target.id };
+  }
+  const result = details(target);
+  const others = topic.options.filter((o) => o.id !== target.id);
+  if (others.length) {
+    result.text +=
+      "\n\nAutres suivis\n" + others.slice(0, 4).map(progress).join("\n\n");
+    for (const g of others.slice(0, 4)) {
+      result.actions?.push([
+        { label: shortLabel(g), command: "/goal view " + g.id },
+      ]);
+    }
+  }
+  return result;
 }

@@ -152,10 +152,13 @@ const labels = {
   stopped: "arrêté",
   failed: "interrompu",
 };
+const time = (ms: number) =>
+  new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 export function describe(g: Goal) {
   const items = shortlist(g);
   const errors = g.sources.filter((s) => s.error);
-  const checked = g.sources.filter((s) => s.checked).length;
+  const checked = g.sources.filter((s) => s.checked && !s.error).length;
+  const latest = Math.max(...g.sources.map((s) => s.checked ?? 0));
   return [
     g.title + " · " + labels[g.status],
     checked +
@@ -168,6 +171,14 @@ export function describe(g: Goal) {
           " h jusqu’au " +
           new Date(g.until).toISOString().slice(0, 10)
         : ""),
+    latest
+      ? "Dernière vérification réussie · " + time(latest)
+      : errors.length
+        ? "Aucune vérification réussie."
+        : "Première vérification en attente.",
+    g.status === "active" && g.next > Date.now() && g.next <= g.until
+      ? "Prochaine vérification prévue · " + time(g.next)
+      : "",
     errors.length
       ? errors.length +
         " source(s) en attente ou indisponibles" +

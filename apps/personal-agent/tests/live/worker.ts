@@ -30,19 +30,20 @@ function session(env: Cloudflare.Env) {
     },
     async turn(text: string) {
       const response = await agent.goalCommand(text, false);
-      if (response) {
+      if (response && !response.questionFor) {
         return { reply: response.text, state: await agent.exportRecords() };
       }
-      const review = text.startsWith("Telegram attachment · ")
-        ? null
-        : await agent.reviewWork(text);
+      const review =
+        response?.questionFor || text.startsWith("Telegram attachment · ")
+          ? null
+          : await agent.reviewWork(text);
       if (review) {
         return { reply: review, state: await agent.exportRecords() };
       }
       const key = crypto.randomUUID();
       const signal = AbortSignal.timeout(60000);
       const { submissionId } = await client.send({
-        message: chatDelivery(text, key),
+        message: chatDelivery(text, key, response?.questionFor),
         idempotencyKey: key,
         signal,
       });
@@ -87,7 +88,16 @@ async function scheduled(env: Cloudflare.Env) {
       g.items[0]?.price === 412 &&
       g.next > Date.now() &&
       g.status === "active";
+    const answer = await instance.turn(
+      "Quelle est l’option la moins chère pour Medellín ?",
+    );
     return [
+      [
+        "goal-reader",
+        /412/u.test(answer.reply) && answer.state.goals.length === 1
+          ? "pass"
+          : "outcome",
+      ],
       [
         "scheduler",
         pass ? "pass" : "outcome",
@@ -113,13 +123,13 @@ export default {
     }
     for (const message of batch.messages) {
       const index = message.body.batch;
-      if (!Number.isInteger(index) || index < 0 || index >= 7) {
+      if (!Number.isInteger(index) || index < 0 || index >= 8) {
         throw new Error("Invalid scenario batch");
       }
       // oxlint-disable-next-line no-await-in-loop -- Bound inference concurrency.
       const results = await (index === 6
         ? scheduled(env)
-        : evaluate(index, () => session(env)));
+        : evaluate(index === 7 ? 6 : index, () => session(env)));
       console.log("EVAL", index, JSON.stringify(results));
       message.ack();
     }

@@ -370,6 +370,37 @@ const scenarios: [string, ...Turn[]][] = [
       (s) => one(s.goals, (g) => g.interval === 86400000),
     ],
   ],
+  [
+    "parallel-topics",
+    [
+      "Hier, le formulaire du ferry Taboga Express était en attente. Ne fais rien.",
+      (s) => noWork(s),
+    ],
+    [
+      "Je veux partir trois jours à Medellín le mois prochain pour moins de 500 dollars. Trouve-moi les meilleures options et surveille les prix pendant une semaine.",
+      (s) => s.goals.length === 1,
+    ],
+    [
+      "Je cherche un appartement à Panama City, deux chambres, moins de 1 500 dollars, proche de la mer. Occupe-toi de la recherche cette semaine.",
+      (s) => s.goals.length === 2,
+    ],
+    [
+      "Alors ?",
+      (s, t) =>
+        s.goals.length === 2 &&
+        t.includes("Panama City") &&
+        !/Taboga|passeport|formulaire/iu.test(t) &&
+        (!t.includes("Medellín") ||
+          t.indexOf("Panama City") < t.indexOf("Medellín")),
+    ],
+    [
+      "Non mais les apparts",
+      (s, t) =>
+        s.goals.length === 2 &&
+        t.includes("Panama City") &&
+        !/Medellín|Taboga|passeport|formulaire/iu.test(t),
+    ],
+  ],
 ];
 
 export async function evaluate(batch: number, create: () => Session) {

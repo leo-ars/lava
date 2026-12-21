@@ -98,6 +98,7 @@ type Pairing = {
   expires: number;
   bot?: string;
 };
+type TopicReceipt = { version: string; expires: number; goalId: string };
 type Payload =
   | {
       kind: "media";
@@ -107,6 +108,8 @@ type Payload =
     }
   | {
       kind: "voice";
+      replyGoal?: string | null | undefined;
+      incomingId?: number | undefined;
       forwarded: boolean;
       voice: NonNullable<TelegramUpdate["message"]["voice"]>;
       idempotencyKey: string;
@@ -114,6 +117,8 @@ type Payload =
     }
   | {
       kind: "input";
+      replyGoal?: string | null | undefined;
+      incomingId?: number | undefined;
       button?: boolean;
       photoAnswer?: string;
       text: string;
@@ -122,6 +127,7 @@ type Payload =
     }
   | {
       kind: "reply";
+      goalId?: string | undefined;
       format?: Format | undefined;
       mailKey?: string;
       photoAnswer?: string;
@@ -130,6 +136,7 @@ type Payload =
     }
   | {
       kind: "message";
+      goalId?: string | undefined;
       text: string;
       download?: string;
       report?: { format: Format; rows: string[][] };
@@ -392,6 +399,9 @@ export class PanamaTelegram extends DurableObject {
     for (const [k] of kv.list({ prefix: "button:" })) {
       kv.delete(k);
     }
+    for (const [k] of kv.list({ prefix: "topic:" })) {
+      kv.delete(k);
+    }
     kv.delete("delivery-failed");
     this.#delivery?.abort();
   }
@@ -560,11 +570,16 @@ export class PanamaTelegram extends DurableObject {
         this.#linkOwner(pairing, update, now);
       } else if (link) {
         const media = mediaInput(message);
+        const topic = {
+          replyGoal: this.#replyGoal(message, link, now),
+          incomingId: update.action ? undefined : message.message_id,
+        };
         this.#putJob(`update:${bot}:${id}`, link, {
           ...(message.voice
             ? {
                 kind: "voice" as const,
                 voice: message.voice,
+                ...topic,
                 forwarded: Boolean(message.forward_origin),
               }
             : media
@@ -572,6 +587,7 @@ export class PanamaTelegram extends DurableObject {
               : {
                   kind: "input" as const,
                   button: Boolean(update.action),
+                  ...topic,
                   text:
                     message.text === "/start" &&
                     message.from.language_code?.startsWith("fr")
@@ -583,6 +599,18 @@ export class PanamaTelegram extends DurableObject {
         });
       }
     });
+  }
+
+  #replyGoal(message: TelegramUpdate["message"], link: Link, now: number) {
+    if (!message.reply_to_message || message.forward_origin) {
+      return undefined;
+    }
+    const reply = this.ctx.storage.kv.get<TopicReceipt>(
+      "topic:" + message.reply_to_message.message_id,
+    );
+    return reply?.version === link.version && reply.expires > now
+      ? reply.goalId
+      : null;
   }
 
   #linkOwner(
@@ -658,6 +686,7 @@ export class PanamaTelegram extends DurableObject {
               kind: "message",
               text: `⏰ ${payload.text}`,
               silent: payload.silent ?? false,
+              goalId: id.startsWith("goal:") ? id.split(":")[1] : undefined,
               part: 0,
 
               actions: id.startsWith("goal:")
@@ -705,6 +734,11 @@ export class PanamaTelegram extends DurableObject {
         kv.delete(key);
       }
     }
+    for (const [k, v] of kv.list<TopicReceipt>({ prefix: "topic:" })) {
+      if (v.expires <= now) {
+        kv.delete(k);
+      }
+    }
     for (const [k, v] of kv.list<Receipt>({ prefix: "button:" })) {
       if (v.expires <= now) {
         kv.delete(k);
@@ -747,6 +781,7 @@ export class PanamaTelegram extends DurableObject {
       kv.get("erase") ||
       kv.get("mail:draft") ||
       kv.get("mail:verify") ||
+      [...kv.list({ prefix: "topic:", limit: 1 })].length ||
       [...kv.list({ prefix: "seen:", limit: 1 })].length ||
       sql.exec("SELECT id FROM telegram_updates LIMIT 1").toArray().length
     ) {
@@ -861,6 +896,9 @@ export class PanamaTelegram extends DurableObject {
                   result.text
                 : result.text,
             receivedAt: payload.receivedAt,
+            ...(payload.kind === "voice"
+              ? { replyGoal: payload.replyGoal, incomingId: payload.incomingId }
+              : {}),
             idempotencyKey: payload.idempotencyKey,
           },
         };
@@ -1018,17 +1056,7 @@ export class PanamaTelegram extends DurableObject {
           },
           signal,
         );
-        if (show && payload.actions?.length && this.#acceptsLink(link)) {
-          const messageId = z
-            .object({ message_id: z.number().int() })
-            .parse(sent).message_id;
-          kv.put("button:" + token, {
-            actions: payload.actions,
-            version: link.version,
-            expires: payload.validUntil ?? Date.now() + 15 * minute,
-            messageId,
-          } satisfies Receipt);
-        }
+        this.#bindMessage(sent, link, payload, show, token);
       }
       if (payload.part + 1 < chunks.length) {
         return {
@@ -1042,6 +1070,43 @@ export class PanamaTelegram extends DurableObject {
     return undefined;
   }
 
+  #rememberTopic(messageId: number, link: Link, goalId: string) {
+    if (this.#acceptsLink(link)) {
+      this.ctx.storage.kv.put("topic:" + messageId, {
+        version: link.version,
+        expires: Date.now() + 2 * day,
+        goalId,
+      } satisfies TopicReceipt);
+    }
+  }
+  #bindMessage(
+    sent: unknown,
+    link: Link,
+    payload: Extract<Payload, { kind: "message" }>,
+    show: boolean,
+    token: string,
+  ) {
+    const { kv } = this.ctx.storage;
+    if (
+      this.#acceptsLink(link) &&
+      (payload.goalId || (show && payload.actions?.length))
+    ) {
+      const messageId = z
+        .object({ message_id: z.number().int() })
+        .parse(sent).message_id;
+      if (payload.goalId) {
+        this.#rememberTopic(messageId, link, payload.goalId);
+      }
+      if (show && payload.actions?.length) {
+        kv.put("button:" + token, {
+          actions: payload.actions,
+          version: link.version,
+          expires: payload.validUntil ?? Date.now() + 15 * minute,
+          messageId,
+        } satisfies Receipt);
+      }
+    }
+  }
   async #readReply(
     payload: Extract<Payload, { kind: "reply" }>,
     link: Link,
@@ -1056,7 +1121,12 @@ export class PanamaTelegram extends DurableObject {
     if (!history || !settlement) {
       return { due: Date.now() + 2_000, payload };
     }
-    if (payload.mailKey && !payload.task && !payload.photoAnswer) {
+    if (
+      payload.mailKey &&
+      !payload.task &&
+      !payload.photoAnswer &&
+      !payload.goalId
+    ) {
       const preview = mailPreview(this.ctx.storage.kv, payload.mailKey);
       if (preview) {
         return choices(preview.text, preview.actions, preview.expires);
@@ -1087,6 +1157,16 @@ export class PanamaTelegram extends DurableObject {
       },
       id,
     );
+    if (payload.goalId) {
+      const job = messageJob(
+        telegramReplyText(reply.text) ||
+          "Aucune réponse disponible pour ce suivi. Consulte /goals.",
+      );
+      if (job.payload.kind === "message") {
+        job.payload.goalId = payload.goalId;
+      }
+      return job;
+    }
     // A photo never authorizes a pending form, even if a label contains a command.
     if (payload.photoAnswer) {
       return messageJob(
@@ -1354,9 +1434,22 @@ export class PanamaTelegram extends DurableObject {
       (!text.startsWith("/") ||
         /^\/(?:goals?|activity|report|suggest)(?: |$)/u.test(text))
     ) {
-      const answer = await agent.goalCommand(text, Boolean(payload.button));
+      const answer = await agent.goalCommand(
+        text,
+        Boolean(payload.button),
+        payload.replyGoal,
+      );
       if (answer) {
+        if (answer.goalId && payload.incomingId) {
+          this.#rememberTopic(payload.incomingId, link, answer.goalId);
+        }
+        if (answer.questionFor) {
+          return { questionFor: answer.questionFor };
+        }
         const job = choices(answer.text, answer.actions);
+        if (job.payload.kind === "message") {
+          job.payload.goalId = answer.goalId;
+        }
         if (answer.report && job.payload.kind === "message") {
           job.payload.report = answer.report;
         }
@@ -1391,6 +1484,15 @@ export class PanamaTelegram extends DurableObject {
 
     const resolved = await this.#assistantInput(payload, agent, link);
     if (typeof resolved !== "string") {
+      if ("questionFor" in resolved) {
+        return this.#sendTurn(
+          payload,
+          link,
+          payload.text,
+          signal,
+          resolved.questionFor,
+        );
+      }
       return resolved;
     }
     let text = resolved;
@@ -1448,7 +1550,6 @@ export class PanamaTelegram extends DurableObject {
     if (/^\/(?:export|erase)(?: |$)/u.test(text)) {
       return this.#privacyCommand(key, text, link);
     }
-    const { idempotencyKey } = payload;
     if (
       publicTelegram &&
       text.startsWith("/") &&
@@ -1457,18 +1558,30 @@ export class PanamaTelegram extends DurableObject {
     ) {
       return this.#publicReminder(payload, link.conversationId);
     }
+    return this.#sendTurn(payload, link, text, timeout);
+  }
+  async #sendTurn(
+    payload: Extract<Payload, { kind: "input" }>,
+    link: Link,
+    text: string,
+    timeout: AbortSignal,
+    questionFor?: string,
+  ): Promise<NextJob> {
+    const client = conversationClient(this.env, link.conversationId);
+    const { idempotencyKey } = payload;
     const receipt = await client.send({
-      message: chatDelivery(text, idempotencyKey),
+      message: chatDelivery(text, idempotencyKey, questionFor),
       idempotencyKey,
       signal: timeout,
     });
-    signal.throwIfAborted();
-    this.ctx.waitUntil(this.#typing(link, signal));
+    timeout.throwIfAborted();
+    this.ctx.waitUntil(this.#typing(link, timeout));
     return {
       due: Date.now(),
       payload: {
         kind: "reply",
         submissionId: receipt.submissionId,
+        goalId: questionFor,
         ...(formatFor(text) ? { format: formatFor(text) } : {}),
         mailKey: mailKey(text),
         ...(payload.photoAnswer ? { photoAnswer: payload.photoAnswer } : {}),

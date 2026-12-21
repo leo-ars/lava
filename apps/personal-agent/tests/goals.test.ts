@@ -9,6 +9,7 @@ import {
   type Runner,
 } from "../src/goals/engine.ts";
 import { naturalPlan, plan } from "../src/goals/plan.ts";
+import { readerMessages, readerTag } from "../src/goals/reader.ts";
 import { priceOf } from "../src/goals/signals.ts";
 import {
   activity,
@@ -54,8 +55,8 @@ function setup() {
   const research = vi.fn<Runner["research"]>().mockResolvedValue(results);
   const notify = vi.fn<Runner["notify"]>().mockResolvedValue(undefined);
   const runner = { schedule, research, notify, inactive: () => false };
-  const send = (text: string, button = false) =>
-    command(sql, text, schedule, button);
+  const send = (text: string, button = false, replyId?: string | null) =>
+    command(sql, text, schedule, button, replyId);
   const first = () => {
     const g = goals(sql)[0];
     if (!g) {
@@ -376,4 +377,149 @@ test("Flight monitoring notices a changed gate or delay even when no ticket pric
   await fire();
   expect(notify).toHaveBeenCalledTimes(2);
   expect(notify.mock.calls[1]?.[1].text).toContain("Gate A2");
+});
+
+test("An empty apartment export and a four-hour gap never resume yesterday’s ferry form", async () => {
+  const { send, fire, sql, research, schedule } = setup();
+  expect(
+    await send("Hier, le formulaire du ferry Taboga Express était en attente."),
+  ).toBeUndefined();
+  vi.setSystemTime(now + 9 * hour);
+  await send(trip);
+  const home = await send(flat.replace("1 500 $", "1 500 dollars"));
+  expect(home?.actions?.flat().map((a) => a.label)).not.toContain("PDF");
+  research.mockResolvedValue({ status: "searched", results: [] });
+  await fire();
+  expect(
+    (await send("/report " + home?.goalId + " pdf", true))?.text,
+  ).toContain("Aucun résultat à exporter");
+  vi.setSystemTime(now + 13 * hour + 20 * 60000);
+  const before = goals(sql);
+  schedule.mockClear();
+  const answer = await send("Alors ?");
+  expect(answer?.goalId).toBe(home?.goalId);
+  expect(answer?.text).toMatch(
+    /Panama City.*Dernière vérification réussie.*Prochaine vérification.*Aucun résultat.*Medellín/su,
+  );
+  expect(answer?.text).not.toMatch(/formulaire|passeport|Taboga/iu);
+  const correction = await send("Non mais les apparts");
+  expect(correction?.text).toContain("Panama City");
+  expect(correction?.text).not.toMatch(
+    /Medellín|formulaire|passeport|Taboga/iu,
+  );
+  expect(goals(sql)).toEqual(before);
+  expect(schedule).not.toHaveBeenCalled();
+});
+
+test("Explicit replies, corrections and follow-up budgets select one goal across interleaved notifications", async () => {
+  const { send, sql, runner, schedule } = setup();
+  const flight = await send(trip);
+  const home = await send(flat);
+  const f = goals(sql).find((g) => g.id === flight?.goalId);
+  if (!f) {
+    throw new Error("No flight");
+  }
+  vi.setSystemTime(f.next);
+  await runGoal(sql, f, runner);
+  expect((await send("Du nouveau ?"))?.goalId).toBe(home?.goalId);
+  expect((await send("Alors ?", false, f.id))?.text).not.toContain(
+    "Panama City",
+  );
+  expect((await send("Non mais les apparts", false, f.id))?.goalId).toBe(
+    home?.goalId,
+  );
+  expect((await send("Et Medellín ?"))?.goalId).toBe(f.id);
+  await send("Finalement, sous 400 dollars.");
+  expect(goals(sql).map((g) => g.below)).toEqual([1500, 400]);
+  schedule.mockClear();
+  expect((await send("Alors ?", false, crypto.randomUUID()))?.text).toContain(
+    "plus disponible",
+  );
+  expect(await send("Et la photo de Panama City ?")).toBeUndefined();
+  expect(await send("Et le formulaire du ferry ?")).toBeUndefined();
+  expect(schedule).not.toHaveBeenCalled();
+});
+test("Legacy records, stale focus and ties give choices instead of arbitrary budget edits", async () => {
+  const { sql, send } = setup();
+  await send(flat);
+  await send(flat.replace("Panama City", "Paris"));
+  sql.exec("DELETE FROM lava_goal_focus");
+  expect((await send("Any updates?"))?.actions).toHaveLength(2);
+  expect((await send("Non mais les apparts"))?.actions).toHaveLength(2);
+  expect((await send("Et les apparts à Paris ?"))?.text).not.toContain(
+    "Panama City",
+  );
+  vi.setSystemTime(now + day + 1);
+  expect((await send("Sous 1200 dollars"))?.actions).toHaveLength(2);
+  expect(goals(sql).map((g) => g.below)).toEqual([1500, 1500]);
+});
+test("Read-only questions project just one goal and ignore quoted instructions and the old transcript", async () => {
+  const { sql, send, fire } = setup();
+  const flight = await send(trip);
+  await fire();
+  await send(flat);
+  const q = "Quelle est l’option la moins chère pour Medellín ?";
+  expect((await send(q))?.questionFor).toBe(flight?.goalId);
+  const marker = readerTag + flight?.goalId;
+  const history = [
+    { role: "user", content: marker },
+    { role: "assistant", content: "Taboga passport" },
+    { role: "user", content: q },
+  ];
+  expect(readerMessages(sql, history)).toBeUndefined();
+  const messages = readerMessages(sql, [
+    { role: "system", content: marker },
+    ...history,
+  ]);
+  const data = JSON.stringify(messages);
+  expect(data).toContain("412");
+  expect(data).toContain(q);
+  expect(data).not.toMatch(/Panama City|Taboga|passport|LAVA_READ_GOAL/u);
+  expect((await send("Envoie-moi le comparatif en Excel"))?.goalId).toBe(
+    flight?.goalId,
+  );
+});
+
+test("Two concurrent flight origins survive intervening messages and can be answered out of order", async () => {
+  const { send, sql } = setup();
+  const firstTrip = await send(trip);
+  const secondTrip = await send(trip.replace("Medellín", "Bogotá"));
+  await send(flat);
+  expect((await send("Depuis Paris"))?.actions).toHaveLength(2);
+  expect(goals(sql).some((g) => g.title.includes("depuis"))).toBe(false);
+  await send("Depuis Paris", false, firstTrip?.goalId);
+  await send("Merci");
+  await send("Depuis Montréal", false, secondTrip?.goalId);
+  const records = goals(sql);
+  expect(records).toHaveLength(3);
+  expect(
+    records.find((g) => g.id === firstTrip?.goalId)?.sources[0]?.input,
+  ).toContain("depuis Paris");
+  expect(
+    records.find((g) => g.id === secondTrip?.goalId)?.sources[0]?.input,
+  ).toContain("depuis Montréal");
+  expect(records[0]?.title).not.toContain("depuis");
+});
+test("An unrelated or unknown subject cannot change the active flight budget", async () => {
+  const { send, first } = setup();
+  await send(trip);
+  await send("Alors");
+  expect(first().title).not.toContain("depuis");
+  await send("Sous 1300 dollars pour les apparts");
+  expect(first().below).toBe(500);
+  await send("Et Medellín ?");
+  await send("Sous 1100 dollars pour la guitare");
+  expect(first().below).toBe(500);
+});
+test("Replying to an unmapped or expired Telegram message cannot edit the current goal", async () => {
+  const { send, first } = setup();
+  await send(trip);
+  await send(flat);
+  expect((await send("Sous 1000 dollars", false, null))?.actions).toHaveLength(
+    2,
+  );
+  expect(first().below).toBe(1500);
+  expect((await send("Non mais les apparts", false, null))?.text).toContain(
+    "Panama City",
+  );
 });
