@@ -1,6 +1,8 @@
 import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { publicUrl } from "./browser.ts";
+import { looksLikeCard } from "./vault.ts";
 
 export function telegramUser(raw: string, token: string, now = Date.now()) {
   const params = new URLSearchParams(raw);
@@ -37,6 +39,13 @@ export function telegramUser(raw: string, token: string, now = Date.now()) {
   }
 }
 const id = z.uuid();
+const siteOrigin = z
+  .string()
+  .max(260)
+  .refine((value) => {
+    const parsed = publicUrl.safeParse(value);
+    return parsed.success && parsed.data.origin === value;
+  });
 export const panelAction = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("goal"),
@@ -50,18 +59,23 @@ export const panelAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("suggestions"), value: z.enum(["on", "off"]) }),
   z.object({ op: z.literal("autonomy"), value: z.enum(["on", "off"]) }),
   z.object({ op: z.literal("view") }),
-  z.object({
-    op: z.literal("fill"),
-    origin: z
-      .string()
-      .max(260)
-      .refine((value) => {
-        const url = URL.parse(value);
-        return url?.protocol === "https:" && !url.port && url.origin === value;
-      }),
-    login: z.string().min(1).max(512),
-    secret: z.string().min(1).max(1024),
-  }),
+  z
+    .object({
+      op: z.literal("fill"),
+      origin: siteOrigin,
+      login: z
+        .string()
+        .min(1)
+        .max(512)
+        .refine((v) => !looksLikeCard(v)),
+      secret: z
+        .string()
+        .min(1)
+        .max(1024)
+        .refine((v) => !looksLikeCard(v)),
+    })
+    .strict(),
+  z.object({ op: z.literal("openSite"), origin: siteOrigin }).strict(),
   z.object({
     op: z.literal("edit"),
     label: z.string().min(1).max(500),
@@ -100,11 +114,16 @@ export const panelAction = z.discriminatedUnion("op", [
     id,
     at: z.number().int().positive().max(8640000000000000),
   }),
-  z.object({
-    op: z.literal("vault"),
-    id,
-    value: z.string().regex(/^[A-Za-z0-9+/]{64,8192}={0,2}$/u),
-  }),
+  z
+    .object({
+      op: z.literal("vault"),
+      id,
+      value: z
+        .string()
+        .max(8208)
+        .regex(/^v2\.(?:login|card)\.[A-Za-z0-9+/]{64,8192}={0,2}$/u),
+    })
+    .strict(),
   z.object({ op: z.literal("remove"), id }),
 ]);
 export type PanelAction = z.infer<typeof panelAction>;

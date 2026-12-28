@@ -17,6 +17,7 @@
     "@flue/vite": "catalog:",
     "@repo/typescript-config": "workspace:*",
     "@types/node": "catalog:",
+    "playwright-core": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:",
@@ -41,6 +42,7 @@
     "eval:build": "node tests/live/build.ts",
     "dev": "vite dev",
     "test": "vitest run",
+    "test:vault": "node tests/live/vault.ts",
     "types": "mkdir -p .cloudflare/types && wrangler types --config wrangler.jsonc --strict-vars false .cloudflare/types/index.d.ts && wrangler types --config wrangler.public.jsonc --env-interface PublicTelegramEnv --include-runtime false --strict-vars false .cloudflare/types/public-telegram.d.ts",
     "upload": "wrangler versions upload --config dist/personal_agent/wrangler.json --name personal-agent",
     "upload:public": "wrangler versions upload --config .cloudflare/public-build/personal_agent/wrangler.json --name panama-public"

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { VaultView } from "./vault.ts";
 export const callbackUpdate = z.object({
   update_id: z.number().int().nonnegative(),
   callback_query: z
@@ -44,7 +45,12 @@ export function resolveButton(
   }
   return receipt.actions.flat()[index]?.command;
 }
-export function keyboard(rows: Actions, token: string, origin?: string) {
+export function keyboard(
+  rows: Actions,
+  token: string,
+  origin?: string,
+  vault?: VaultView,
+) {
   let index = 0;
   const buttons: (
     | { text: string; callback_data: string }
@@ -58,8 +64,18 @@ export function keyboard(rows: Actions, token: string, origin?: string) {
   if (origin) {
     buttons.push([
       {
-        text: "🔥 Mon espace",
-        web_app: { url: origin + "/browser-control?panel=1" },
+        text:
+          vault === "card"
+            ? "💳 Mes cartes"
+            : vault
+              ? "🔐 Mes identifiants"
+              : "🔥 Mon espace",
+        web_app: {
+          url:
+            origin +
+            "/browser-control?panel=1" +
+            (vault ? "&vault=" + vault : ""),
+        },
       },
     ]);
   }

@@ -141,6 +141,31 @@
         color: var(--hot);
         margin-top: 10px;
       }
+      .switch {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      button:disabled {
+        opacity: 0.55;
+      }
+      small[role="alert"] {
+        color: #ffb299;
+      }
+      body.private #stats,
+      body.private nav {
+        display: none;
+      }
+      body.private h1 {
+        font-size: 28px;
+      }
+      body.private article button {
+        white-space: normal;
+      }
+      #back {
+        margin-top: 16px;
+      }
       a {
         color: var(--hot);
       }
@@ -159,6 +184,7 @@
         /></svg
       ><b>Lava</b><span id="zone"></span>
     </header>
+    <button id="back" hidden>‹ Mon espace</button>
     <h1>Mon espace</h1>
     <div id="stats"></div>
     <nav></nav>
@@ -221,9 +247,25 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ auth, action }),
+            cache: "no-store",
+            mode: "same-origin",
+            referrerPolicy: "no-referrer",
             redirect: "error",
           });
           if (!r.ok) throw Error();
+          if (action.op === "openSite") {
+            const { opened } = await r.json();
+            draw();
+            notice.textContent =
+              opened === "page"
+                ? "Site ouvert. Utilise /browser pour afficher la page de connexion."
+                : opened === "another_site"
+                  ? "Un autre site est ouvert. Ferme-le avec /browser close."
+                  : opened === "browser_limit"
+                    ? "Quota de navigation atteint."
+                    : "Ouverture impossible. Vérifie le domaine ou la session avec /browser.";
+            return;
+          }
           if (action.op === "fill") {
             const { fill } = await r.json();
             draw();
@@ -234,9 +276,15 @@
             return;
           }
           state = await r.json();
-          notice.textContent = "";
+          notice.textContent =
+            action.op === "vault"
+              ? "Entrée chiffrée et enregistrée."
+              : action.op === "remove"
+                ? "Entrée supprimée."
+                : "";
           draw();
         } catch {
+          if (tab === "Coffre" && state) draw();
           notice.textContent =
             "Action impossible. Rouvre Mon espace depuis Telegram et réessaie.";
         } finally {
@@ -244,6 +292,7 @@
         }
       }
       function select(name) {
+        if (name !== "Coffre") adding = false;
         tab = name;
         notice.textContent = "";
         draw();
@@ -317,6 +366,11 @@
         }
       }
       function draw() {
+        document.body.classList.toggle("private", tab === "Coffre");
+        $("h1").textContent =
+          tab === "Coffre" ? "Coffre chiffré" : "Mon espace";
+        $("#back").hidden = tab !== "Coffre";
+        $("#back").onclick = () => select("Aujourd’hui");
         root.replaceChildren();
         $("nav").replaceChildren();
         $("#stats").replaceChildren();
@@ -520,132 +574,398 @@
           ["encrypt", "decrypt"],
         );
       }
-      function vault() {
-        const n = card(
-          "Coffre chiffré",
-          "Une phrase secrète de 14 caractères minimum protège tes identifiants. Sans elle, aucune récupération possible. N’enregistre pas de carte bancaire. Pour payer, utilise /browser et saisis ta carte sur le site marchand.",
+      const vaultRoute = new URLSearchParams(location.search).get("vault");
+      let mode = vaultRoute === "card" ? "card" : "login";
+      let adding = false;
+      if (["login", "vinted", "card"].includes(vaultRoute)) tab = "Coffre";
+      const panLike = /(?:\d[ \u00a0.-]?){12,18}\d/;
+      function checkedOrigin(value) {
+        const u = new URL(value.includes("://") ? value : "https://" + value);
+        if (
+          u.protocol !== "https:" ||
+          u.port ||
+          u.username ||
+          u.password ||
+          !u.hostname.includes(".") ||
+          /\.(?:localhost|local|internal|home\.arpa|\d+)$/.test(u.hostname) ||
+          u.hostname.endsWith(".")
+        )
+          throw Error();
+        return u.origin;
+      }
+      function validNumber(n) {
+        if (!/^\d{13,19}$/.test(n) || /^(\d)\1+$/.test(n)) return false;
+        return (
+          [...n].reverse().reduce((sum, d, i) => {
+            const x = Number(d) * (i % 2 === 1 ? 2 : 1);
+            return sum + (x > 9 ? x - 9 : x);
+          }, 0) %
+            10 ===
+          0
         );
-        const pass = input(n, "Phrase secrète du coffre", "password");
-        const site = input(n, "Site (https://…)", "url"),
-          user = input(n, "Identifiant"),
-          pwd = input(n, "Mot de passe", "password");
-        button(n, "Chiffrer et enregistrer", async () => {
-          try {
-            const u = new URL(site.value);
+      }
+      function expiration(value) {
+        const match = /^(0[1-9]|1[012])\s*\/\s*(?:20)?(\d{2})$/.exec(
+          value.trim(),
+        );
+        if (!match) throw Error();
+        return Date.UTC(2000 + Number(match[2]), Number(match[1]), 1);
+      }
+      function binding(id, kind) {
+        if (!/^[a-f0-9]{64}$/.test(state.vaultScope)) throw Error();
+        return bytes.encode(["lava-v2", state.vaultScope, id, kind].join("/"));
+      }
+      async function seal(kind, fields, phrase) {
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const id = crypto.randomUUID();
+        const data = bytes.encode(JSON.stringify(fields));
+        try {
+          const box = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv, additionalData: binding(id, kind) },
+            await key(phrase, salt),
+            data,
+          );
+          const value =
+            "v2." +
+            kind +
+            "." +
+            encode([...salt, ...iv, ...new Uint8Array(box)]);
+          if (value.length > 8192) throw Error();
+          return { op: "vault", id, value };
+        } finally {
+          data.fill(0);
+        }
+      }
+      async function unseal(entry, kind, phrase) {
+        const { id, value } = entry;
+        const prefix = "v2." + kind + ".";
+        const legacy = !value.startsWith("v2.") && kind === "login";
+        if (!legacy && !value.startsWith(prefix)) throw Error();
+        const data = Uint8Array.from(
+          atob(legacy ? value : value.slice(prefix.length)),
+          (c) => c.charCodeAt(0),
+        );
+        const plain = new Uint8Array(
+          await crypto.subtle.decrypt(
+            {
+              name: "AES-GCM",
+              iv: data.slice(16, 28),
+              additionalData: legacy ? bytes.encode(id) : binding(id, kind),
+            },
+            await key(phrase, data.slice(0, 16)),
+            data.slice(28),
+          ),
+        );
+        try {
+          const fields = JSON.parse(new TextDecoder().decode(plain));
+          if (
+            !Array.isArray(fields) ||
+            fields.length !== 3 ||
+            !fields.every((v) => typeof v === "string" && v.length)
+          )
+            throw Error();
+          if (kind === "login") {
             if (
-              u.protocol !== "https:" ||
-              u.username ||
-              u.password ||
-              u.port ||
-              !user.value ||
-              !pwd.value ||
-              pass.value.length < 14 ||
-              /^(?:\d[ -]?){13,19}$/.test(user.value) ||
-              /^(?:\d[ -]?){13,19}$/.test(pwd.value)
+              checkedOrigin(fields[0]) !== fields[0] ||
+              fields.some((v) => panLike.test(v))
             )
               throw Error();
-            const salt = crypto.getRandomValues(new Uint8Array(16)),
-              iv = crypto.getRandomValues(new Uint8Array(12)),
-              id = crypto.randomUUID();
-            const data = bytes.encode(
-              JSON.stringify([u.origin, user.value, pwd.value]),
-            );
-            const box = await crypto.subtle.encrypt(
-              { name: "AES-GCM", iv, additionalData: bytes.encode(id) },
-              await key(pass.value, salt),
-              data,
-            );
-            await request({
-              op: "vault",
-              id,
-              value: encode([...salt, ...iv, ...new Uint8Array(box)]),
-            });
-          } catch {
-            notice.textContent =
-              "Vérifie le site HTTPS, les champs et la longueur de ta phrase secrète.";
+          } else if (!validNumber(fields[1]) || !expiration(fields[2]))
+            throw Error();
+          return fields;
+        } finally {
+          plain.fill(0);
+        }
+      }
+      function privateField(n, label, type, max) {
+        const f = input(n, label, type);
+        f.spellcheck = false;
+        f.autocapitalize = "off";
+        f.setAttribute("autocorrect", "off");
+        f.maxLength = max;
+        return f;
+      }
+      function loginFields(n) {
+        const site = privateField(n, "Site de connexion", "url", 260);
+        site.placeholder = "https://www.exemple.fr";
+        if (vaultRoute === "vinted") site.value = "https://www.vinted.fr";
+        const user = privateField(n, "E-mail ou identifiant", "text", 512);
+        const pwd = privateField(n, "Mot de passe du site", "password", 1024);
+        return () => {
+          const host = checkedOrigin(site.value.trim());
+          if (
+            !user.value.trim() ||
+            !pwd.value ||
+            [user.value, pwd.value, host].some((v) => panLike.test(v))
+          )
+            throw Error();
+          return [host, user.value.trim(), pwd.value];
+        };
+      }
+      function cardFields(n) {
+        const name = privateField(n, "Titulaire", "text", 100);
+        const num = privateField(n, "Numéro de carte", "password", 25);
+        num.inputMode = "numeric";
+        const exp = privateField(n, "Expiration (MM/AA)", "text", 7);
+        exp.inputMode = "numeric";
+        exp.placeholder = "MM/AA";
+        exp.oninput = () => {
+          const digits = exp.value.replace(/\D/g, "").slice(0, 6);
+          exp.value =
+            digits.length > 2
+              ? digits.slice(0, 2) + "/" + digits.slice(2)
+              : digits;
+        };
+        return () => {
+          const pan = num.value.replace(/[ -]/g, "");
+          if (
+            !/^[\p{L}\p{M} .’'-]{2,100}$/u.test(name.value.trim()) ||
+            !validNumber(pan) ||
+            expiration(exp.value) <= Date.now()
+          )
+            throw Error();
+          return [name.value.trim(), pan, exp.value];
+        };
+      }
+      function addEntry(kind) {
+        const isCard = kind === "card";
+        const n = card(
+          isCard ? "Nouvelle carte" : "Nouvel identifiant",
+          isCard
+            ? "Le numéro est chiffré sur cet appareil. Ne saisis jamais de cryptogramme ni de code PIN."
+            : "Vérifie le domaine exact avant de sauvegarder. Seule l’origine HTTPS est conservée.",
+        );
+        const read = isCard ? cardFields(n) : loginFields(n);
+        const pass = privateField(
+          n,
+          "Phrase du coffre · 14 caractères minimum",
+          "password",
+          256,
+        );
+        const again = privateField(n, "Confirmer la phrase", "password", 256);
+        el(
+          "small",
+          "Choisis une phrase unique et garde-la en lieu sûr. Sans elle, aucune récupération possible.",
+          n,
+        );
+        const error = el("small", "", n);
+        error.setAttribute("role", "alert");
+        const save = button(n, "Chiffrer et enregistrer", async () => {
+          if (busy || save.disabled) return;
+          if (
+            pass.value.trim().length < 14 ||
+            pass.value !== again.value ||
+            panLike.test(pass.value)
+          ) {
+            error.textContent =
+              "Vérifie ta phrase de 14 caractères minimum et sa confirmation.";
+            return;
           }
-        }).className = "primary";
-        for (const [i, v] of state.vault.entries()) {
-          const item = card("Accès " + (i + 1), "Verrouillé");
-          const reveal = button(item, "Déverrouiller", async () => {
-            try {
-              const data = Uint8Array.from(atob(v.value), (c) =>
-                c.charCodeAt(0),
-              );
-              const plain = await crypto.subtle.decrypt(
-                {
-                  name: "AES-GCM",
-                  iv: data.slice(16, 28),
-                  additionalData: bytes.encode(v.id),
-                },
-                await key(pass.value, data.slice(0, 16)),
-                data.slice(28),
-              );
-              const [host, login, secret] = JSON.parse(
-                new TextDecoder().decode(plain),
-              );
-              item.replaceChildren();
-              el("b", host, item);
-              el(
-                "small",
-                "Vérifie le domaine dans Live View avant de saisir ces identifiants. Verrouillage dans 30 secondes.",
-                item,
-              );
-              for (const [label, val] of [
-                ["Identifiant", login],
-                ["Mot de passe", secret],
-              ]) {
-                const f = input(
-                  item,
-                  label,
-                  label === "Identifiant" ? "text" : "password",
-                );
-                f.readOnly = true;
-                f.value = val;
-                button(item, "Copier · " + label, async () => {
-                  try {
-                    await navigator.clipboard.writeText(val);
-                    notice.textContent = "Copié dans le presse-papiers.";
-                  } catch {
-                    f.type = "text";
-                    f.select();
-                  }
-                });
+          try {
+            const fields = read();
+            if (fields.includes(pass.value)) {
+              error.textContent =
+                "Utilise une phrase différente des données à enregistrer.";
+              return;
+            }
+            save.disabled = true;
+            const action = await seal(kind, fields, pass.value);
+            if (!n.isConnected || document.hidden) return;
+            adding = false;
+            n.replaceChildren();
+            await request(action);
+          } catch {
+            save.disabled = false;
+            error.textContent = isCard
+              ? "Vérifie le titulaire, le numéro et l’expiration de la carte."
+              : "Vérifie le domaine HTTPS, l’identifiant et le mot de passe.";
+          }
+        });
+        save.className = "primary";
+        button(n, "Annuler", () => {
+          adding = false;
+          draw();
+        });
+      }
+      function showEntry(n, kind, fields) {
+        const until = Date.now() + 30000;
+        const alive = () =>
+          n.isConnected && !document.hidden && Date.now() < until;
+        n.replaceChildren();
+        const [title, first, last] = fields;
+        el("b", kind === "card" ? "•••• " + first.slice(-4) : title, n);
+        el("small", "Verrouillage automatique dans 30 secondes.", n);
+        if (kind === "card") {
+          el(
+            "p",
+            title +
+              " · " +
+              last +
+              (expiration(last) <= Date.now() ? " · Expirée" : ""),
+            n,
+          );
+          const number = el("b", "", n);
+          const toggle = button(n, "Voir le numéro", () => {
+            if (!alive()) return;
+            number.textContent = number.textContent
+              ? ""
+              : first.replace(/(.{4})(?=.)/g, "$1 ");
+            toggle.textContent = number.textContent
+              ? "Masquer"
+              : "Voir le numéro";
+          });
+          el(
+            "small",
+            "Saisis tes informations sur le site marchand. Lava ne reçoit pas le numéro en clair et ne valide aucun achat.",
+            n,
+          );
+        } else {
+          el("p", first, n);
+          const password = privateField(n, "Mot de passe", "password", 1024);
+          password.readOnly = true;
+          password.value = last;
+          button(n, "Afficher ou masquer", () => {
+            if (alive())
+              password.type =
+                password.type === "password" ? "text" : "password";
+          });
+          for (const [label, value] of [
+            ["l’identifiant", first],
+            ["le mot de passe", last],
+          ]) {
+            button(n, "Copier " + label, async () => {
+              if (!alive()) return;
+              try {
+                await navigator.clipboard.writeText(value);
+                if (alive())
+                  notice.textContent =
+                    "Copié. Efface le presse-papiers après utilisation.";
+              } catch {
+                if (alive())
+                  notice.textContent = "Copie indisponible sur cet appareil.";
               }
-              const lockedAt = Date.now() + 30000;
-              button(item, "Remplir dans le navigateur", async () => {
-                if (
-                  !confirm(
-                    "Envoyer une seule fois les identifiants déchiffrés via le Worker au formulaire de " +
-                      host +
-                      " ? Le site pourra les lire immédiatement. Aucun envoi automatique du formulaire.",
-                  )
-                )
-                  return;
-                if (!item.isConnected || Date.now() > lockedAt) {
-                  draw();
-                  return;
-                }
-                draw();
-                await request({ op: "fill", origin: host, login, secret });
-              });
-              button(item, "Verrouiller", draw);
-              setTimeout(() => {
-                if (item.isConnected) draw();
-              }, 30000);
+            });
+          }
+          button(n, "Ouvrir le site", () => {
+            if (!alive() || busy) return;
+            draw();
+            request({ op: "openSite", origin: title });
+          });
+          button(n, "Remplir la page ouverte", async () => {
+            if (
+              !alive() ||
+              busy ||
+              !confirm(
+                "Transmettre cet identifiant et ce mot de passe à " +
+                  title +
+                  " via le Worker et Chromium ? Le site pourra les lire immédiatement. Tu valideras la connexion.",
+              )
+            )
+              return;
+            if (!alive()) return;
+            draw();
+            await request({
+              op: "fill",
+              origin: title,
+              login: first,
+              secret: last,
+            });
+          }).className = "primary";
+          el(
+            "small",
+            "Le remplissage exige une page de connexion déjà ouverte sur ce domaine exact. Pour finaliser, utilise /browser.",
+            n,
+          );
+        }
+        button(n, "Verrouiller", draw);
+        setTimeout(() => {
+          if (n.isConnected) draw();
+        }, 30000);
+      }
+      function lockedEntry(entry, kind, index) {
+        const n = card(
+          (kind === "card" ? "Carte " : "Accès ") + (index + 1),
+          "Verrouillé",
+        );
+        button(n, "Déverrouiller", () => {
+          const pass = privateField(n, "Phrase du coffre", "password", 256);
+          const error = el("small", "", n);
+          const open = button(n, "Ouvrir", async () => {
+            if (!pass.value || open.disabled) return;
+            open.disabled = true;
+            const phrase = pass.value;
+            pass.value = "";
+            try {
+              const fields = await unseal(entry, kind, phrase);
+              if (n.isConnected && !document.hidden) showEntry(n, kind, fields);
             } catch {
-              notice.textContent = "Phrase incorrecte ou contenu invalide.";
+              error.textContent = "Phrase incorrecte ou contenu invalide.";
+              open.disabled = false;
             }
           });
-          button(item, "Supprimer", () => {
-            if (confirm("Supprimer cet accès définitivement ?"))
-              request({ op: "remove", id: v.id });
+          open.className = "primary";
+          button(n, "Annuler", draw);
+          pass.focus();
+          n.querySelectorAll("button")[0].remove();
+        });
+        button(n, "Supprimer", () => {
+          if (confirm("Supprimer cette entrée définitivement ?"))
+            request({ op: "remove", id: entry.id });
+        });
+      }
+      function vault() {
+        const bar = el("div");
+        bar.className = "switch";
+        for (const [kind, label] of [
+          ["login", "Identifiants"],
+          ["card", "Cartes"],
+        ]) {
+          const control = button(bar, label, () => {
+            mode = kind;
+            adding = false;
+            select("Coffre");
           });
+          control.setAttribute("aria-pressed", String(mode === kind));
+          if (mode === kind) control.className = "active";
+        }
+        el(
+          "p",
+          mode === "card"
+            ? "Consultation privée sur ton appareil. Aucun paiement automatique."
+            : "Déverrouille un accès pour l’utiliser sur le site correspondant.",
+        );
+        const entries = state.vault.filter(
+          (e) => e.value.startsWith("v2.card.") === (mode === "card"),
+        );
+        if ((adding || !entries.length) && state.vault.length < 20)
+          addEntry(mode);
+        else if (state.vault.length < 20)
+          button(
+            root,
+            mode === "card" ? "+ Ajouter une carte" : "+ Ajouter un accès",
+            () => {
+              adding = true;
+              draw();
+            },
+          ).className = "primary";
+        else
+          el(
+            "p",
+            "Coffre plein · 20 entrées. Supprime une entrée pour libérer une place.",
+          );
+        if (!adding) entries.forEach((v, i) => lockedEntry(v, mode, i));
+      }
+      function lock() {
+        if (tab === "Coffre" && state) {
+          adding = false;
+          draw();
         }
       }
       document.addEventListener("visibilitychange", () => {
-        if (document.hidden && tab === "Coffre" && state) draw();
+        if (document.hidden) lock();
       });
+      window.addEventListener("pagehide", lock);
       request();
     </script>
   </body>

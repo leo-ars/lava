@@ -1,4 +1,5 @@
 import { readSubmissionReply } from "@flue/sdk";
+import { z } from "zod";
 import { conversationClient } from "../../src/agents/assistant.ts";
 import { readHistory } from "../../src/conversation-storage.ts";
 import { chatDelivery } from "../../src/conversation.ts";
@@ -10,6 +11,7 @@ function session(env: Cloudflare.Env) {
   const client = conversationClient(env, id);
   return {
     agent,
+    fresh: () => env.FLUE_ASSISTANT_AGENT.getByName(id),
     async erase() {
       try {
         await agent.eraseConversation();
@@ -112,6 +114,54 @@ async function scheduled(env: Cloudflare.Env) {
     await instance.erase();
   }
 }
+async function vaultProbe(env: Cloudflare.Env) {
+  const first = session(env),
+    other = session(env);
+  const view = z.object({
+    vaultScope: z.string().length(64),
+    vault: z.array(z.object({ id: z.uuid(), value: z.string() })),
+  });
+  const entry = {
+    op: "vault" as const,
+    id: crypto.randomUUID(),
+    value: "v2.card." + "A".repeat(120),
+  };
+  const read = (raw: string | null) => view.parse(JSON.parse(raw ?? "null"));
+  let stage = "store";
+  try {
+    const created = read(await first.agent.panel(entry));
+    stage = "isolate";
+    const second = read(await other.agent.panel({ op: "view" }));
+    const ok =
+      second.vaultScope !== created.vaultScope &&
+      !second.vault.length &&
+      created.vault[0]?.value === entry.value;
+    stage = "export";
+    const exported = JSON.stringify(await first.agent.exportRecords());
+    const excluded =
+      !exported.includes(entry.value) && !exported.includes(created.vaultScope);
+    stage = "remove";
+    const removed = read(
+      await first.agent.panel({ op: "remove", id: entry.id }),
+    );
+    await first.agent.panel(entry);
+    stage = "erase";
+    await first.erase();
+    const cleared = read(await first.fresh().panel({ op: "view" }));
+    return [
+      ["vault-isolation", ok ? "pass" : "outcome"],
+      ["vault-export", excluded ? "pass" : "outcome"],
+      [
+        "vault-delete",
+        !removed.vault.length && !cleared.vault.length ? "pass" : "outcome",
+      ],
+    ];
+  } catch {
+    return [["vault-" + stage, "error"]];
+  } finally {
+    await other.erase();
+  }
+}
 export default {
   async queue(batch: MessageBatch<{ batch: number }>, env: Cloudflare.Env) {
     if (
@@ -123,13 +173,15 @@ export default {
     }
     for (const message of batch.messages) {
       const index = message.body.batch;
-      if (!Number.isInteger(index) || index < 0 || index >= 8) {
+      if (!Number.isInteger(index) || index < 0 || index >= 9) {
         throw new Error("Invalid scenario batch");
       }
       // oxlint-disable-next-line no-await-in-loop -- Bound inference concurrency.
-      const results = await (index === 6
-        ? scheduled(env)
-        : evaluate(index === 7 ? 6 : index, () => session(env)));
+      const results = await (index === 8
+        ? vaultProbe(env)
+        : index === 6
+          ? scheduled(env)
+          : evaluate(index === 7 ? 6 : index, () => session(env)));
       console.log("EVAL", index, JSON.stringify(results));
       message.ack();
     }

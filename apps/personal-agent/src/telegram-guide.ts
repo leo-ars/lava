@@ -30,7 +30,7 @@ export const guide = [
   "/goals · research and comparisons · /activity · recent actions\nAsk for a PDF, CSV or Excel file.",
   "Send a voice note up to 2 minutes, a location, a forwarded message, a photo or PDF up to 4 MiB.",
   "/files · /file ID question · /deletefile ID\nDeleting a file leaves extracted text in history.\n/voice on or /voice off · English and Spanish audio replies",
-  "/memory · /alarms · /missions · /usage · /quiet 22-08\n/panel · settings, time zone and vault\n/export · download history\n/erase · erase Lava data",
+  "/memory · /alarms · /missions · /usage · /quiet 22-08\n/panel · settings and time zone\n/vault · /login · /card · encrypted vault\n/export · download history\n/erase · erase Lava data",
   "/browser open https://example.com\n/browser · take over to sign in or pay\n/browser resume · /browser close\n/browser screenshot · /browser tabs · /browser tab N\n/browser download N\n/browser upload N FILE_ID https://origin\n/browser remember https://origin\n/browser restore https://origin\n/browser forget",
   "Only save a session on a site you trust. Telegram retains messages separately.",
 ].join("\n\n");

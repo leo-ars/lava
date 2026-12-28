@@ -72,6 +72,12 @@ import {
   previewButtons,
 } from "./telegram-guide.ts";
 import { utcDay, usageText, usageToday, allowBurst } from "./usage.ts";
+import {
+  vaultIntent,
+  vaultPrompt,
+  pastedSecret,
+  type VaultView,
+} from "./vault.ts";
 import { transcribeVoice } from "./voice.ts";
 
 const minute = 60_000;
@@ -146,6 +152,7 @@ type Payload =
       spoken?: boolean;
       silent?: boolean;
       openPanel?: true;
+      vault?: VaultView;
       validUntil?: number;
     }
   | { kind: "export" };
@@ -491,6 +498,19 @@ export class PanamaTelegram extends DurableObject {
     ) {
       throw new Error("Lava Telegram inbox is full.");
     }
+    const secret = pastedSecret(message.text ?? message.caption ?? "");
+    if (secret && !update.action) {
+      // Drop the original payload, including any associated attachment.
+      update = {
+        update_id: id,
+        message: {
+          date: message.date,
+          chat: message.chat,
+          from: message.from,
+          text: secret,
+        },
+      };
+    }
     this.#admit(
       update,
       receipt,
@@ -535,7 +555,7 @@ export class PanamaTelegram extends DurableObject {
         message.text = command;
       }
       const privacyCommand =
-        /^\/(?:export|erase|files|download|deletefile|usage)(?: |$)/u.test(
+        /^\/(?:export|erase|files|download|deletefile|usage|vault|login|coffre|card|carte)(?: |$)/u.test(
           message.text ?? "",
         );
       if (
@@ -882,6 +902,17 @@ export class PanamaTelegram extends DurableObject {
         if ("error" in result) {
           return messageJob(result.error);
         }
+        const secret = pastedSecret(result.text);
+        if (secret) {
+          return {
+            due: Date.now(),
+            payload: {
+              kind: "input",
+              text: secret,
+              idempotencyKey: payload.idempotencyKey,
+            },
+          };
+        }
         return {
           due: Date.now(),
           payload: {
@@ -1034,7 +1065,12 @@ export class PanamaTelegram extends DurableObject {
             disable_notification: payload.silent ?? false,
             ...(show
               ? {
-                  reply_markup: keyboard(payload.actions ?? [], token, origin),
+                  reply_markup: keyboard(
+                    payload.actions ?? [],
+                    token,
+                    origin,
+                    payload.vault,
+                  ),
                   protect_content: true,
                 }
               : {}),
@@ -1482,6 +1518,19 @@ export class PanamaTelegram extends DurableObject {
     const client = conversationClient(this.env, link.conversationId);
     const agent = this.env.FLUE_ASSISTANT_AGENT.getByName(link.conversationId);
 
+    const vault = vaultIntent(payload.text);
+    if (vault) {
+      return {
+        due: Date.now(),
+        payload: {
+          kind: "message",
+          part: 0,
+          openPanel: true,
+          vault,
+          ...vaultPrompt(vault),
+        },
+      };
+    }
     const resolved = await this.#assistantInput(payload, agent, link);
     if (typeof resolved !== "string") {
       if ("questionFor" in resolved) {
@@ -1663,7 +1712,10 @@ export class PanamaTelegram extends DurableObject {
   ) {
     const target = /^\/browser open (https:\/\/\S{1,2040})$/iu.exec(text)?.[1];
     if (target) {
-      return messageJob(await agent.openBrowserPage(target));
+      const result = await agent.openBrowserPage(target);
+      return result.startsWith("Page opened")
+        ? choices(result, [[{ label: "Prendre la main", command: "/browser" }]])
+        : messageJob(result);
     }
     if (text === "/browser") {
       const handoff = await agent.issueBrowserHandoff();
